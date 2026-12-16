@@ -1,0 +1,174 @@
+import org.gradle.api.DefaultTask
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.tasks.InputDirectory
+import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.PathSensitive
+import org.gradle.api.tasks.PathSensitivity
+import org.gradle.api.tasks.TaskAction
+
+plugins {
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.android)
+    alias(libs.plugins.compose.compiler)
+}
+
+android {
+    namespace = "com.yingqiao.bridge"
+    compileSdk = 35
+
+    defaultConfig {
+        applicationId = "com.yingqiao.bridge"
+        minSdk = 35
+        targetSdk = 35
+        versionCode = 27
+        versionName = "1.0"
+
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        ndk { abiFilters.add("arm64-v8a") }
+    }
+
+    // A side-by-side QA install has its own data directory. Release always uses the main ID.
+    val sideBySide = providers.gradleProperty("fnBridgePreview").orNull == "true"
+    if (sideBySide) {
+        sourceSets.getByName("debug").res.setSrcDirs(listOf("src/preview/res"))
+    }
+    buildTypes {
+        debug {
+            applicationIdSuffix = if (sideBySide) ".preview" else ".debug"
+        }
+        release {
+            isMinifyEnabled = false
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+        }
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_11
+        targetCompatibility = JavaVersion.VERSION_11
+    }
+    kotlinOptions {
+        jvmTarget = "11"
+    }
+    buildFeatures {
+        compose = true
+    }
+    androidResources {
+        // Keep Depth Anything 3 ONNX model files uncompressed for fast asset streaming.
+        noCompress += listOf("onnx", "data")
+    }
+    packaging {
+        jniLibs {
+            // Required so Qualcomm QNN HTP V81 DSP skel .so libraries exist in nativeLibraryDir for FastRPC.
+            useLegacyPackaging = true
+            // Trim pre-2022 legacy phone DSP skels while retaining all modern Snapdragon XR/8-series HTP (V73..V85).
+            excludes += setOf(
+                "lib/arm64-v8a/libQnnDsp.so",
+                "lib/arm64-v8a/libQnnDspV66Skel.so",
+                "lib/arm64-v8a/libQnnDspV66Stub.so",
+                "lib/arm64-v8a/libQnnHtpV68Skel.so",
+                "lib/arm64-v8a/libQnnHtpV68Stub.so",
+                "lib/arm64-v8a/libQnnHtpV69Skel.so",
+                "lib/arm64-v8a/libQnnHtpV69Stub.so",
+            )
+        }
+    }
+}
+
+dependencies {
+    implementation(libs.androidx.core.ktx)
+    implementation(platform(libs.spatial.bom))
+    implementation(libs.spatial.core)
+    implementation(libs.spatial.ui.platform)
+    implementation(libs.spatial.ui.foundation)
+    implementation(libs.spatial.ui.design)
+    implementation(libs.spatial.ui.sense)
+    implementation(libs.spatial.ui.tracking)
+    implementation(libs.androidx.ui.tooling)
+    implementation(libs.androidx.annotation)
+    implementation(libs.androidx.appcompat)
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
+    implementation("androidx.activity:activity-compose:1.9.3")
+    implementation("androidx.security:security-crypto:1.1.0")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    // On-device AI depth estimation (Qualcomm AI Hub Depth-Anything-V3 da3-small FP16 ~25ms on SM8850P Hexagon HTP V81)
+    implementation("com.microsoft.onnxruntime:onnxruntime-android-qnn:1.29.0")
+    implementation("com.qualcomm.qti:qnn-runtime:2.52.0")
+    // Media3 ExoPlayer surface-output bridge for unified 4K HDR / 2D-to-3D / GPU SR playback
+    implementation("androidx.media3:media3-exoplayer:1.6.1")
+    implementation("androidx.media3:media3-exoplayer-hls:1.6.1")
+    // In-process FFmpeg audio decoder (E-AC-3 / DDP5.1 Atmos / AC-3 / DTS / TrueHD) for lossless 4K Direct Play
+    implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.6.1+1")
+    testImplementation(libs.junit)
+    // Real org.json for JVM unit tests: the Android SDK stub throws on every method.
+    testImplementation("org.json:json:20240303")
+    androidTestImplementation(libs.androidx.junit)
+    androidTestImplementation(libs.androidx.espresso.core)
+    debugImplementation(libs.androidx.ui.tooling.preview)
+}
+
+configurations.all {
+    resolutionStrategy {
+        exclude("androidx.compose.ui", "ui")
+        exclude("androidx.compose.ui", "ui-graphics")
+        exclude("androidx.compose.ui", "ui-text")
+        exclude("androidx.compose.foundation", "foundation")
+    }
+}
+
+abstract class AssembleDepthModelWeightsTask : DefaultTask() {
+    @get:InputDirectory
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val partsDir: DirectoryProperty
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun assemble() {
+        val parts = partsDir.get().asFile
+            .listFiles { file -> file.isFile && file.name.startsWith("depth_anything_v3.data.part") }
+            ?.sortedBy { it.name.substringAfter(".part").toInt() }
+            ?: error("Missing depth_anything_v3.data.part* files")
+        require(parts.isNotEmpty()) { "No depth_anything_v3.data.part* files found" }
+        val target = outputDir.get().file("models/depth_anything_v3/depth_anything_v3.data").asFile
+        target.parentFile.mkdirs()
+        target.outputStream().buffered(1024 * 1024).use { out ->
+            parts.forEach { part ->
+                part.inputStream().buffered(1024 * 1024).use { inp ->
+                    inp.copyTo(out)
+                }
+            }
+        }
+    }
+}
+
+androidComponents {
+    onVariants { variant ->
+        val taskName = "assemble${variant.name.replaceFirstChar { it.uppercase() }}DepthModelWeights"
+        val assembleTask = tasks.register<AssembleDepthModelWeightsTask>(taskName) {
+            partsDir.set(layout.projectDirectory.dir("src/main/model-parts/depth_anything_v3"))
+        }
+        variant.sources.assets?.addGeneratedSourceDirectory(
+            assembleTask,
+            AssembleDepthModelWeightsTask::outputDir,
+        )
+    }
+}
+
+// Fail closed for sparse checkouts that omit the license from Android assets.
+val verifyBundledLicense by tasks.registering {
+    val source = rootProject.layout.projectDirectory.file("LICENSE")
+    val bundled = layout.projectDirectory.file("src/main/assets/licenses/GPL-3.0.txt")
+    inputs.files(source, bundled)
+    doLast {
+        check(bundled.asFile.isFile && source.asFile.length() > 0 &&
+            source.asFile.readBytes().contentEquals(bundled.asFile.readBytes())) {
+            "Missing or inconsistent GPL text. Restore app/src/main/assets/licenses before building."
+        }
+    }
+}
+tasks.named("preBuild").configure { dependsOn(verifyBundledLicense) }

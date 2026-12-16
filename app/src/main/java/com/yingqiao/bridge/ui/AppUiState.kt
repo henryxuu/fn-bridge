@@ -1,0 +1,20 @@
+package com.yingqiao.bridge.ui
+
+import com.yingqiao.bridge.ui.player.PlayerPhase
+
+internal sealed interface AppScreen {
+    data object Home : AppScreen
+    data class Library(
+        val guid: String,
+        val title: String,
+        val ancestorGuid: String = "",
+        val isFolder: Boolean = false,
+    ) : AppScreen
+    data class Detail(val guid: String) : AppScreen
+}
+
+internal data class AppUiState(
+    val hasPlan: Boolean = false,
+    val shouldUseStage: Boolean = false,
+    val phase: PlayerPhase = PlayerPhase.IDLE,
+)
