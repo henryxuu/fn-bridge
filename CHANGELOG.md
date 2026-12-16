@@ -17,12 +17,14 @@
 
 - 支持地址直连和 FN Connect、最近播放、最近添加、剧集与选集、搜索和续播。登录恢复完成后再决定是否显示登录小窗，减少冷启动时的窗口跳变。
 - 可提前缓存有权限下载的影片或剧集，支持分段续传、按季管理和离线续播。
-- 支持调整音轨、字幕字号、位置与延时，以及 2D、立体与全景片源。超分辨率和 2D 转 3D 作为可选画质功能提供。
+- 可切换音轨，调整字幕字号、位置与延时，按需开启超分辨率。支持 2D、原生 3D 和全景片源。
 - 内置三分钟演示短片《光环之外》，提供双音轨与中文字幕。无需 NAS 即可体验窗口、影院与字幕操作。
 
 ## 获取与体验
 
 [获取 V1.0 源码](https://github.com/henryxuu/fn-bridge/archive/refs/tags/V1.0.zip) · [构建和安装](https://github.com/henryxuu/fn-bridge/blob/V1.0/docs/BUILD.md) · [验证记录](https://github.com/henryxuu/fn-bridge/blob/V1.0/docs/TESTING.md)
+
+**功能勘误**　V1.0 标签中的初版文档误列了 2D 转 3D。播放器未开放此功能，模型和相关测试供开发验证使用。原生 3D 片源可正常选择。
 
 本次发布源码、测试、模型和演示资源，未附预签名 APK。窗口播放器的锁定初始值读取已完成兼容性修正。前排大画幅下可换边或收起菜单，躺卧姿态校正尚未提供。后续更新列在 [V1.XX 计划](https://github.com/henryxuu/fn-bridge/blob/main/RELEASE_PLAN.md)。
 
