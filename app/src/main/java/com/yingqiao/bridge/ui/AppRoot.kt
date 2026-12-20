@@ -65,6 +65,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.withContext
 import com.yingqiao.bridge.data.download.OfflineMedia
+import com.yingqiao.bridge.data.download.DownloadStatus
 
 @Composable
 internal fun AppRoot(
@@ -117,14 +118,15 @@ internal fun AppRoot(
         onRestored()
     }
 
-    // Sync only this profile's download artwork. No range requests or playback sessions.
-    val connected by AppGraph.connectivity.collectAsStateWithLifecycle(initialValue = remember { AppGraph.canConnect() })
+    // A network transition must not replace a running player.
+    val connected by AppGraph.connectivity.collectAsState(initial = remember { AppGraph.canConnect() })
     val lifecycle by lifecycleOwner.lifecycle.currentStateFlow.collectAsState()
     val browsing = lifecycle.isAtLeast(Lifecycle.State.RESUMED) && account != null && demo == null &&
         !restoring && !playerRequested && !connecting && !offlineBusy &&
         (current == AppScreen.Home || current is AppScreen.Library)
-    LaunchedEffect(browsing, connected, offline, account?.token) {
-        when (libraryAction(offline, AppGraph.configStore.offlineMode, connected, browsing)) {
+    val canVerify = offline && connected && account != null && demo == null && !restoring && !connecting && !offlineBusy
+    LaunchedEffect(browsing, canVerify, connected, offline, account?.token) {
+        when (libraryAction(offline, AppGraph.configStore.offlineMode, connected, browsing || canVerify)) {
             LibraryAction.STAY -> Unit
             LibraryAction.SHOW_LOCAL -> {
                 delay(1200) // Ignore short handovers between access points.
@@ -142,7 +144,7 @@ internal fun AppRoot(
                     delay(wait)
                     if (!AppGraph.canConnect() || AppGraph.configStore.offlineMode) break
                     if (model.restoreWhenReachable()) {
-                        homeTab = HomeTab.LIBRARY
+                        if (browsing) homeTab = HomeTab.LIBRARY
                         break
                     }
                     wait = (wait * 3).coerceAtMost(60_000L)
@@ -156,6 +158,33 @@ internal fun AppRoot(
             withContext(Dispatchers.IO) { OfflineMedia.recover() }
         }
     }
+    // Refresh on startup, reconnect, foreground return and newly completed files.
+    // A NAS can come back on the same Wi-Fi without a connectivity callback.
+    LaunchedEffect(account, restoring, connected, offline, demo, foregroundEpoch, playerRequested) {
+        if (account == null || restoring || !connected || offline || demo != null ||
+            AppGraph.configStore.offlineMode) return@LaunchedEffect
+        withContext(Dispatchers.IO) {
+            val progress = AppGraph.cachedProgress
+            launch {
+                var previous = emptySet<String>()
+                AppGraph.downloadManager.entries.map { entries ->
+                    entries.filter { it.status == DownloadStatus.DONE && OfflineMedia.owned(it) }
+                        .map { it.id }.toSet()
+                }.distinctUntilChanged().collect { ids ->
+                    // Never re-scan the whole library when one episode finishes.
+                    progress.refresh(account, ids - previous, pendingOnly = playerRequested)
+                    previous = ids
+                }
+            }
+            while (true) {
+                delay(30_000)
+                if (AppGraph.canConnect() && progress.book.pending.value.isNotEmpty()) {
+                    progress.refresh(account, emptySet(), pendingOnly = true)
+                }
+            }
+        }
+    }
+
     LaunchedEffect(account, restoring, connected, offline, demo) {
         if (demo != null || account == null || restoring || offline) return@LaunchedEffect
         val loader = AppGraph.posters ?: return@LaunchedEffect

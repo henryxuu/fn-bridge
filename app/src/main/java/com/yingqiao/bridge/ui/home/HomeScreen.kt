@@ -121,7 +121,7 @@ fun HomeRoute(
     onSelectLibrary: (String) -> Unit,
     onOpenDetail: (String) -> Unit,
     onOpenDirectory: (String, String, String) -> Unit,
-    onPlayContinue: (String, Int?, Int) -> Unit,
+    onPlayContinue: (String, Int?, Int, String) -> Unit,
     onLogout: () -> Unit,
     onDemo: () -> Unit,
 ) {
@@ -136,28 +136,32 @@ fun HomeRoute(
     val entries by AppGraph.downloadManager.entries.collectAsStateWithLifecycle()
     val candidates = entries.filter { it.status == DownloadStatus.DONE && OfflineMedia.owned(it) }
     val catalog = AppGraph.posters?.catalog
-    val local by produceState(emptyList<Pair<DownloadEntry, PlayListItem>>(), catalog, candidates) {
+    val remoteFiles = state.continueWatching.associate { it.guid to it.fileGuid }
+    val local by produceState(emptyList<Pair<DownloadEntry, PlayListItem>>(), catalog, candidates, remoteFiles) {
         value = withContext(Dispatchers.IO) {
             val available = candidates.filter { OfflineMedia.ready(it, AppGraph.downloadManager) }
             available.map { it.mediaGuid }.distinct().mapNotNull { guid ->
-                val copy = OfflineMedia.preferred(available, guid) ?: return@mapNotNull null
+                val file = remoteFiles[guid].orEmpty()
+                val copy = (if (file.isNotBlank()) available.singleOrNull { it.mediaGuid == guid && it.sourceId == file }
+                    else OfflineMedia.preferred(available, guid)) ?: return@mapNotNull null
                 val saved = catalog?.get(guid) ?: copy.episodeItem()
                 val duration = org.json.JSONObject(copy.metadata).optInt("duration")
                 copy to PlayListItem(guid, saved?.title?.ifBlank { copy.title } ?: copy.title,
                     type = saved?.type ?: MediaType.UNKNOWN, tvTitle = saved?.tvTitle.orEmpty(),
                     parentGuid = saved?.parentGuid.orEmpty(), seasonNumber = saved?.seasonNumber ?: 0,
                     episodeNumber = saved?.episodeNumber ?: 0, poster = saved?.poster.orEmpty(),
-                    stillPath = saved?.stillPath.orEmpty(), tsSec = copy.positionSec,
+                    stillPath = saved?.stillPath.orEmpty(), tsSec = copy.positionSec, fileGuid = copy.sourceId,
                     durationSec = duration.takeIf { it > 0 } ?: saved?.durationSec ?: 0,
                     overview = saved?.overview.orEmpty())
             }.sortedByDescending { it.first.positionUpdated }
         }
     }
-    val recent = local.filter { (e, item) -> e in candidates && e.positionSec > 0 &&
-        (item.durationSec <= 0 || e.positionSec < item.durationSec - 5) }.map { it.second }
+    val recent = local.filter { (e, item) -> e in candidates && item.hasResumePosition() }.map { it.second }
+    val finished = local.filter { (e, _) -> e in candidates && e.positionUpdated > 0 && e.positionSec == 0 }
+        .map { it.first.mediaGuid }.toSet()
     HomeScreen(
         saved = local.filter { it.first in candidates }.map { it.first.mediaGuid }.toSet(),
-        state = state.withLocalHistory(recent),
+        state = state.withLocalHistory(recent, finished),
         selectedTab = selectedTab,
         onTabSelected = onTabSelected,
         selectedLibraryGuid = selectedLibraryGuid,
@@ -168,10 +172,10 @@ fun HomeRoute(
         onOpenDetail = onOpenDetail,
         onOpenDirectory = onOpenDirectory,
         onPlayContinue = { item ->
-            val copy = local.firstOrNull { it.first.mediaGuid == item.guid && it.first in candidates }?.first
-            if (copy != null) onPlayContinue(OfflineMedia.PREFIX + copy.id,
-                if (copy.positionUpdated > 0 || copy.positionSec > 0) copy.positionSec else item.tsSec, 0)
-            else onPlayContinue(item.guid, null, -1)
+            val copy = local.firstOrNull { (e, _) -> e.mediaGuid == item.guid && e in candidates &&
+                (item.fileGuid.isBlank() || item.fileGuid == e.sourceId) }?.first
+            if (copy != null) onPlayContinue(OfflineMedia.PREFIX + copy.id, null, 0, copy.sourceId)
+            else onPlayContinue(item.guid, null, -1, item.fileGuid)
         },
     )
 }

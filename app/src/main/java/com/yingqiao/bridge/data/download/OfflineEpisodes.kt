@@ -57,6 +57,27 @@ internal fun localSeason(
 
 internal const val STORAGE_MARGIN = 256L * 1024 * 1024
 
+/** Keep unavailable choices visible, and only submit the exact files and subtitles reviewed. */
+internal class EpisodeBatch(
+    selected: List<MediaItem>,
+    picks: Map<String, DownloadEntry>,
+    saved: Map<String, List<DownloadEntry>>,
+) {
+    private val reviewed = selected.mapNotNull { item ->
+        picks[item.guid]?.takeIf { draft ->
+            draft.mediaGuid == item.guid && saved[item.guid].orEmpty().none { it.id == draft.id }
+        }?.let { item to it }
+    }
+    val pending = reviewed.filterNot { it.second.downloadBlocked }
+    val blocked = reviewed.filter { it.second.downloadBlocked }
+    val ready = reviewed.size == selected.size && pending.isNotEmpty()
+
+    fun stillSelected(ids: Set<String>, current: Map<String, DownloadEntry>) =
+        ready && ids.size == reviewed.size && reviewed.all { (item, draft) ->
+            item.guid in ids && current[item.guid] == draft
+        }
+}
+
 internal fun batchBytes(items: List<DownloadEntry>): Long =
     items.fold(0L) { total, e ->
         require(e.bytesTotal > 0)

@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -33,6 +34,7 @@ import com.pico.spatial.ui.design.ButtonDefaults
 import com.pico.spatial.ui.design.CircularProgressIndicator
 import com.pico.spatial.ui.design.Text
 import com.yingqiao.bridge.R
+import com.yingqiao.bridge.ui.common.formatDuration
 import com.yingqiao.bridge.ui.theme.AppColors
 
 /** Cancelled automatically if the backend is attached before the indicator is due. */
@@ -49,14 +51,33 @@ internal fun showPreparation(error: String?): Boolean {
 }
 
 @Composable
-internal fun PlayerWindowLoading(error: String?, onExit: () -> Unit, onRetryAudio: (() -> Unit)? = null) {
+internal fun PlayerWindowLoading(
+    error: String?, onExit: () -> Unit, onRetryAudio: (() -> Unit)? = null, onRetryOnline: (() -> Unit)? = null,
+) {
     Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
-        if (showPreparation(error)) PreparationContent(error, onExit, onRetryAudio)
+        if (showPreparation(error)) PreparationContent(error, onExit, onRetryAudio, onRetryOnline)
     }
 }
 
 @Composable
-internal fun PreparationContent(error: String?, onExit: () -> Unit, onRetryAudio: (() -> Unit)? = null) {
+internal fun PreparationContent(
+    error: String?, onExit: () -> Unit, onRetryAudio: (() -> Unit)? = null, onRetryOnline: (() -> Unit)? = null,
+) {
+    val controller = com.yingqiao.bridge.platform.AppGraph.playerController
+    val conflict by controller.resumePrompt.collectAsState()
+    conflict?.let { pair ->
+        Column(Modifier.width(490.dp).clip(RoundedCornerShape(16.dp))
+            .background(AppColors.surface.copy(alpha = 0.96f)).padding(22.dp),
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Text("选择续播位置", color = AppColors.textPrimary, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                PreparationButton("头显  " + formatDuration(pair.mark.local), false) { controller.chooseResume(pair, true) }
+                PreparationButton("飞牛  " + formatDuration(pair.remote), false) { controller.chooseResume(pair, false) }
+            }
+            PreparationButton("取消", false, onExit)
+        }
+        return
+    }
     val panel = if (error == null) Modifier else Modifier.width(500.dp)
         .clip(RoundedCornerShape(16.dp))
         .background(AppColors.surface.copy(alpha = 0.96f))
@@ -85,8 +106,8 @@ internal fun PreparationContent(error: String?, onExit: () -> Unit, onRetryAudio
             return@Column
         }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            val retry = onRetryAudio?.takeIf { error != null }
-            if (retry != null) PreparationButton("切换音轨", true, retry)
+            val retry = (onRetryAudio ?: onRetryOnline)?.takeIf { error != null }
+            if (retry != null) PreparationButton(if (onRetryAudio != null) "切换音轨" else "在线播放", true, retry)
             PreparationButton(
                 stringResource(if (error == null) R.string.player_btn_cancel_playback else R.string.home_back),
                 error != null && retry == null, onExit,

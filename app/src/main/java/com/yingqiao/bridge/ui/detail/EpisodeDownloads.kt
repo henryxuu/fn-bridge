@@ -81,9 +81,9 @@ private fun EpisodePicker(
     var notice by remember { mutableStateOf("") }
     val picks = remember { mutableStateMapOf<String, DownloadEntry>() }
     val selectedItems = episodes.filter { it.guid in selected }
-    val pending = selectedItems.mapNotNull { item ->
-        picks[item.guid]?.takeIf { draft -> saved[item.guid].orEmpty().none { it.id == draft.id } }?.let { item to it }
-    }
+    val batch = EpisodeBatch(selectedItems, picks, saved)
+    val pending = batch.pending
+    val blocked = batch.blocked
     fun select(next: Set<String>) {
         if (busy) return
         picks.keys.toList().filterNot { it in next }.forEach { picks.remove(it) }
@@ -122,18 +122,22 @@ private fun EpisodePicker(
                 verticalArrangement = Arrangement.spacedBy(20.dp)) {
                 selectedItems.forEach { item ->
                     key(item.guid) {
-                        EpisodeOptions(item, state, saved[item.guid].orEmpty(), requests,
+                        EpisodeOptions(item, state, saved[item.guid].orEmpty(), requests, busy,
                             onPick = { choice ->
                                 if (choice == null) picks.remove(item.guid) else picks[item.guid] = choice
                             })
                     }
                 }
             }
-            if (pending.size == selectedItems.size) {
+            if (blocked.isNotEmpty()) {
+                Text("无法缓存 ${blocked.size} 集 · " + blocked.joinToString("、") { it.first.episodeLabel },
+                    color = BrowseColors.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 15.sp)
+            }
+            if (batch.ready) {
                 val drafts = pending.map { it.second }
                 val total = runCatching { batchBytes(drafts) }.getOrDefault(Long.MAX_VALUE)
                 val free = manager.availableForPlayback(manager.freeBytes)
-                Text("原画共 ${formatFileSize(total)}   ·   可用 ${formatFileSize(free).ifBlank { "0 B" }}",
+                Text("可下载 ${drafts.size} 集 · ${formatFileSize(total)}   ·   可用 ${formatFileSize(free).ifBlank { "0 B" }}",
                     color = BrowseColors.textPrimary, fontWeight = FontWeight.Medium, fontSize = 17.sp)
                 if (!fitsBatch(drafts, free)) {
                     Text("空间不足，请减少集数或清理下载", color = BrowseColors.danger, fontSize = 16.sp)
@@ -141,30 +145,35 @@ private fun EpisodePicker(
                     Text("正在加入下载…", color = BrowseColors.textSecondary)
                 } else {
                     DetailChip("确认下载 ${pending.size} 集", true, {
-                        if (!busy) scope.launch {
+                        // A click can arrive before Compose has rebuilt the previous confirmation.
+                        if (!busy && batch.stillSelected(selected, picks)) {
                             busy = true
-                            try {
-                                withContext(Dispatchers.IO) { OfflineMedia.startBatch(pending) }
-                                selected = emptySet()
-                                picks.clear()
-                                notice = "已加入下载 · ${pending.size} 集"
-                            } catch (cancel: CancellationException) { throw cancel }
-                            catch (_: Exception) { notice = "无法加入下载，请核对空间和已有任务后重试" }
-                            finally { busy = false }
+                            scope.launch {
+                                try {
+                                    withContext(Dispatchers.IO) { OfflineMedia.startBatch(pending) }
+                                    selected = blocked.map { it.first.guid }.toSet()
+                                    pending.forEach { picks.remove(it.first.guid) }
+                                    notice = "已加入下载 · ${pending.size} 集"
+                                } catch (cancel: CancellationException) { throw cancel }
+                                catch (_: Exception) { notice = "无法加入下载，请核对空间和已有任务后重试" }
+                                finally { busy = false }
+                            }
                         }
                     })
                 }
+            } else if (blocked.size == selectedItems.size) {
+                Text("可下载 0 集 · 0 B，请改选片源或取消选择", color = BrowseColors.textSecondary, fontSize = 15.sp)
             } else {
                 Text("请确认每集的可用片源", color = BrowseColors.textSecondary, fontSize = 15.sp)
             }
-            if (notice.isNotEmpty()) Text(notice, color = BrowseColors.danger, fontSize = 15.sp)
+            if (notice.isNotEmpty()) Text(notice, color = BrowseColors.textSecondary, fontSize = 15.sp)
         }
     }
 }
 
 @Composable
 private fun EpisodeOptions(
-    item: MediaItem, state: DetailUiState, saved: List<DownloadEntry>, requests: Semaphore,
+    item: MediaItem, state: DetailUiState, saved: List<DownloadEntry>, requests: Semaphore, busy: Boolean,
     onPick: (DownloadEntry?) -> Unit,
 ) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -195,7 +204,12 @@ private fun EpisodeOptions(
             val size = formatFileSize(source.fileSize)
             val label = source.label.ifBlank { source.resolutionType }.ifBlank { "原画" } + "  ·  " + size
             if (options.size == 1) Text(label, color = BrowseColors.textSecondary, fontSize = 16.sp)
-            else DetailChip(label, i == index, { index = i }, Modifier.fillMaxWidth())
+            else DetailChip(label, i == index, {
+                if (!busy && i != index) {
+                    onPick(null)
+                    index = i
+                }
+            }, Modifier.fillMaxWidth())
         }
         val source = options[index]
         val draft = remember(item, source) { OfflineMedia.entry(item, source) } ?: return@Column
@@ -209,8 +223,16 @@ private fun EpisodeOptions(
         if (existing != null) {
             Text("本版本${listOf(existing).cacheBadge()}，请在下载页管理或取消选择本集", color = BrowseColors.textSecondary)
         } else {
-            OfflineHint(source.offlineNotice)
-            key(draft.id) { SubtitleChoices(source.subtitles, subs) { subs = it } }
+            OfflineHint(source.offlineNotice, options.any { it.mediaGuid != source.mediaGuid &&
+                it.offlineNotice?.blocksDownload != true })
+            if (!draft.downloadBlocked) key(draft.id) {
+                SubtitleChoices(source.subtitles, subs) {
+                    if (!busy && subs != it) {
+                        onPick(null)
+                        subs = it
+                    }
+                }
+            }
         }
     }
 }

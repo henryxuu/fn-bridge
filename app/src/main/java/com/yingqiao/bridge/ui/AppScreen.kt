@@ -42,7 +42,7 @@ internal fun BrowseContent(
                             ),
                         )
                     },
-                    onPlayContinue = { guid, start, index -> openPlayer(guid, start, index, "") },
+                    onPlayContinue = openPlayer,
                     onLogout = onLogout,
                     onDemo = onDemo,
                 )

@@ -19,25 +19,16 @@ import com.pico.spatial.ui.design.Button
 import com.pico.spatial.ui.design.ButtonDefaults
 import com.pico.spatial.ui.design.Text
 import com.yingqiao.bridge.R
+import com.yingqiao.bridge.domain.model.MediaType
 import com.yingqiao.bridge.ui.common.Glyph
 import com.yingqiao.bridge.ui.common.Glyphs
 import com.yingqiao.bridge.ui.common.formatFileSize
+import com.yingqiao.bridge.ui.common.languageName
 import com.yingqiao.bridge.ui.player.stereo2d3d.trackLanguage
 import com.yingqiao.bridge.ui.theme.AppColors
 
 internal fun trackTitle(name: String, code: String, fallback: String): String {
-    val language = when (code.lowercase().substringBefore('-').substringBefore('_')) {
-        "zh", "chi", "zho", "chs", "cht", "cmn" -> "中文"
-        "yue" -> "粤语"
-        "ja", "jpn" -> "日语"
-        "ko", "kor" -> "韩语"
-        "en", "eng" -> "英语"
-        "de", "deu", "ger" -> "德语"
-        "fr", "fra", "fre" -> "法语"
-        "es", "spa" -> "西班牙语"
-        "und", "mul", "" -> ""
-        else -> code
-    }
+    val language = languageName(code)
     val title = when (val raw = name.trim()) {
         "Simplified Chinese", "Chinese (Simplified)" -> return "简体中文"
         "Traditional Chinese", "Chinese (Traditional)" -> return "繁体中文"
@@ -85,11 +76,11 @@ internal fun EpisodeSection(
     }
     PanelSection(
         title = stringResource(R.string.player_panel_episodes),
-        hint = if (plan.isOffline) plan.localEpisodeHint else stringResource(
-            R.string.player_episodes_hint,
-            plan.episodes.size,
-            plan.currentIndex + 1,
-        ),
+        hint = when {
+            plan.isOffline -> plan.localEpisodeHint
+            plan.playInfo.type == MediaType.VIDEO -> "同目录视频"
+            else -> stringResource(R.string.player_episodes_hint, plan.episodes.size, plan.currentIndex + 1)
+        },
     ) {
         FlowRow(
             modifier = Modifier.fillMaxWidth(),

@@ -27,7 +27,6 @@ import com.yingqiao.bridge.platform.AppGraph
 import com.yingqiao.bridge.ui.common.formatFileSize
 import com.yingqiao.bridge.ui.theme.BrowseColors
 import com.yingqiao.bridge.ui.theme.menuSurface
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -39,6 +38,8 @@ internal fun DeleteCacheDialog(
     onResult: (failed: Int) -> Unit,
 ) {
     if (entries.isEmpty()) return
+    val book = AppGraph.cachedProgress.book
+    val pending by book.pending.collectAsState()
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
     val dismiss = { if (!busy) onCancel() }
@@ -64,19 +65,24 @@ internal fun DeleteCacheDialog(
                 }
             }
             val size = formatFileSize(entries.sumOf { it.bytesDone }).ifBlank { "0 B" }
-            Text("预计释放 $size。仅删除所选版本的本机文件和离线进度，NAS 原片不受影响。",
+            Text("预计释放 $size。仅删除所选版本的本机文件和字幕，NAS 原片不受影响。",
                 color = BrowseColors.textSecondary, fontSize = 16.sp, lineHeight = 24.sp)
+            if (entries.any { it.id in pending }) {
+                Text("未同步的观看进度将保留，联网后自动同步。",
+                    color = BrowseColors.textSecondary, fontSize = 16.sp, lineHeight = 24.sp)
+            }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 DialogAction("取消", Modifier.weight(1f), false, !busy, dismiss)
                 DialogAction(if (busy) "正在删除…" else "确认删除", Modifier.weight(1f), true, !busy) {
                     if (busy) return@DialogAction
                     busy = true
                     scope.launch {
-                        val failed = withContext(Dispatchers.IO) {
+                        val failed = withContext(AppGraph.cachedProgress.writer) {
                             entries.count { entry ->
                                 runCatching {
                                     check(OfflineMedia.owned(entry))
                                     AppGraph.downloadManager.delete(entry)
+                                    book.removeIfSynced(com.yingqiao.bridge.data.progress.ProgressKey.from(entry))
                                 }.isFailure
                             }
                         }

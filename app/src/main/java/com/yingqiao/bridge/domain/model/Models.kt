@@ -249,9 +249,10 @@ data class StreamFileInfo(
     val added: Long = 0,
 )
 
-enum class OfflineNotice(val risk: Boolean = false) {
+enum class OfflineNotice(val risk: Boolean = false, val blocksDownload: Boolean = false) {
     VIDEO_DECODER(true), VIDEO_SIZE(true), VIDEO_PROFILE(true), AUDIO_DECODER(true),
     UNKNOWN_VIDEO, UNKNOWN_AUDIO, UNKNOWN_CONTAINER, UNKNOWN_DEVICE,
+    NO_VIDEO_PATH(blocksDownload = true), NO_AUDIO_PATH(blocksDownload = true),
 }
 
 /**
@@ -383,6 +384,7 @@ data class PlayListItem(
     val watchedTs: Int = 0,
     val ancestorName: String = "",
     val overview: String = "",
+    val fileGuid: String = "",
 )
 
 data class ItemListPage(

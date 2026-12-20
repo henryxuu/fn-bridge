@@ -5,7 +5,7 @@ internal fun playbackStartMs(requestedMs: Long, durationSec: Int, replacing: Boo
     val position = requestedMs.coerceAtLeast(0L)
     if (durationSec <= 0) return position
     val duration = durationSec * 1000L
-    val credits = maxOf(30_000L, duration / 20).coerceAtMost(duration / 4)
-    if (!replacing && position >= duration - credits) return 0
+    // Credits and post-credit scenes are still part of the movie.
+    if (!replacing && position >= duration) return 0
     return position.coerceAtMost((duration - 500L).coerceAtLeast(0L))
 }

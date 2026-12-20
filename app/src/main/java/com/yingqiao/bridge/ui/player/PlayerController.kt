@@ -8,6 +8,7 @@ import com.pico.spatial.core.ecs.video.CypressMediaPlayer
 import com.pico.spatial.core.ecs.video.CypressMediaPlayerCallback
 import com.pico.spatial.core.ecs.video.CypressMediaPlayerErrorCode
 import com.yingqiao.bridge.data.local.ConfigStore
+import com.yingqiao.bridge.data.remote.FntvApi
 import com.yingqiao.bridge.data.remote.FntvOkHttpDataSource
 import com.yingqiao.bridge.data.remote.LocalPlaybackProxy
 import com.yingqiao.bridge.data.remote.PlaybackWindow
@@ -17,9 +18,12 @@ import com.yingqiao.bridge.data.repository.MediaRepository
 import com.yingqiao.bridge.data.repository.PlaybackPlan
 import com.yingqiao.bridge.data.repository.LocalDemo
 import com.yingqiao.bridge.data.download.OfflineMedia
+import com.yingqiao.bridge.data.progress.ResumeConflict
+import kotlinx.coroutines.CompletableDeferred
 import com.yingqiao.bridge.data.download.OFFLINE_UNAVAILABLE
 import com.yingqiao.bridge.data.download.OfflineOpenException
 import com.yingqiao.bridge.platform.AppGraph
+import com.yingqiao.bridge.domain.model.AccountConfig
 import com.yingqiao.bridge.domain.model.StereoMode
 import com.yingqiao.bridge.domain.model.SubtitleCue
 import com.yingqiao.bridge.domain.model.SubtitleSettings
@@ -33,6 +37,7 @@ import com.yingqiao.bridge.domain.usecase.playbackStartMs
 import com.yingqiao.bridge.ui.player.stereo2d3d.AmbientLightSample
 import com.yingqiao.bridge.ui.player.stereo2d3d.LOCAL_AUDIO_GUID_PREFIX
 import com.yingqiao.bridge.ui.player.stereo2d3d.playableAudioTracks
+import com.yingqiao.bridge.ui.player.stereo2d3d.PlaybackAudioInfo
 import com.yingqiao.bridge.ui.player.stereo2d3d.PlaybackErrorInfo
 import com.yingqiao.bridge.ui.player.stereo2d3d.OfflinePlaybackFailure
 import com.yingqiao.bridge.ui.player.stereo2d3d.PlaybackErrorKind
@@ -48,6 +53,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -97,6 +104,7 @@ data class PlayerUiState(
     val speed: Float = 1.0f,
     val error: String? = null,
     val canRetryAudio: Boolean = false,
+    val canRetryOnline: Boolean = false,
     val subtitleText: String = "",
     val subtitleBitmap: android.graphics.Bitmap? = null,
     val subtitleBitmapPosition: Float = 0f,
@@ -124,6 +132,7 @@ data class PlayerUiState(
     val colorPipelineLabel: String = "",
     val videoDecoderName: String = "",
     val audioDecoderName: String = "",
+    val playbackAudio: PlaybackAudioInfo = PlaybackAudioInfo(),
     val locked: Boolean = false,
     val backendGeneration: Int = 0,
 ) {
@@ -151,6 +160,9 @@ data class PlayerUiState(
         if (cinemaMode == enabled || (enabled && effectiveFormat().isImmersive)) this
         else copy(cinemaMode = enabled, panel = PlayerPanel.CONTROLS, cinema = cinema.copy(elevation = 0))
 
+    internal fun clearDecoderInfo(): PlayerUiState =
+        copy(videoDecoderName = "", audioDecoderName = "", playbackAudio = PlaybackAudioInfo())
+
     /** True when playback should run inside the unbounded Full-Space Stage. */
     val shouldUseStage: Boolean
         get() = cinemaMode || effectiveFormat().isImmersive
@@ -169,12 +181,34 @@ class PlayerController(
 ) {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val localProgressWriter = Dispatchers.IO.limitedParallelism(1)
+    private val prompt = MutableStateFlow<ResumeConflict?>(null)
+    internal val resumePrompt = prompt.asStateFlow()
+    private var answer: CompletableDeferred<Boolean>? = null
+
+    internal fun chooseResume(conflict: ResumeConflict, useLocal: Boolean) {
+        if (prompt.value === conflict) answer?.complete(useLocal)
+    }
+
+    private suspend fun askResume(conflict: ResumeConflict): Boolean {
+        val reply = CompletableDeferred<Boolean>()
+        answer = reply
+        prompt.value = conflict
+        try {
+            return reply.await()
+        } finally {
+            if (answer === reply) {
+                prompt.value = null
+                answer = null
+            }
+        }
+    }
+
+    private val localProgressWriter get() = AppGraph.cachedProgress.writer
     private val reports = OnlinePlaybackReports(scope, SystemClock::elapsedRealtime) { AppGraph.posters?.namespace }
     private var playbackOwner: String? = null
     private var lastOnlineReport: Job? = null
 
-    internal fun recentOnlinePosition(guid: String) = reports.recentPosition(guid)
+    internal fun recentOnlinePosition(guid: String, file: String = "") = reports.recentPosition(guid, file)
 
     private fun buildPersistedState(): PlayerUiState = PlayerUiState(
         volume = configStore.getPlayerVolume(),
@@ -222,6 +256,9 @@ class PlayerController(
     private var prepared = false
     private var startPositionMs = 0L
     private var pollJob: Job? = null
+    private var episodeJob: Job? = null
+    private var onlineRetryJob: Job? = null
+    private var onlineRetry: VerifiedRetry? = null
     private var prepareJob: Job? = null
     private var lastReportedSec = 0
     private var lastReportAt = 0L
@@ -359,6 +396,7 @@ class PlayerController(
         previewOffline: Boolean = false,
         demo: LocalDemo? = null,
         sourceMediaGuid: String = "",
+        bypassCache: Boolean = false,
     ) {
         // Preserve the source when the player reopens the same clip to change format.
         val sample = demo ?: _state.value.plan?.takeIf { it.itemGuid == itemGuid }?.demo
@@ -370,19 +408,24 @@ class PlayerController(
         val requestedMediaGuid = sourceMediaGuid.ifBlank {
             previousPlan?.videoTracks?.getOrNull(sourceIndex)?.mediaGuid.orEmpty()
         }
+        // A transcode/track reopen of this same file must also skip the failing copy.
+        val retry = onlineRetry?.takeIf {
+            (bypassCache || replacing) && itemGuid == it.target.itemGuid && requestedMediaGuid == it.target.fileGuid
+        }
+        if (bypassCache && retry == null) return
         val previousMs = _progress.value.positionMs
-        val requestedSec = when {
+        val initialSec = when {
             replacing -> (previousMs / 1000L).toInt()
             startPositionSec != null -> startPositionSec
             sample != null || itemGuid.startsWith(OfflineMedia.PREFIX) -> null
-            else -> recentOnlinePosition(itemGuid)
+            else -> recentOnlinePosition(itemGuid, requestedMediaGuid)
         }
         playback.open(replacing)
         if (!replacing) {
             previewingOffline = previewOffline && AppGraph.debugBuild && itemGuid.startsWith(OfflineMedia.PREFIX)
             if (previewingOffline) playback.pause()
         }
-        allowOpeningSkip = !replacing && !previewingOffline
+        allowOpeningSkip = !replacing && !previewingOffline && !bypassCache
         audioDecoderIds = emptyMap()
         pendingSubtitleQuery = autoSubtitleQuery
         if (lastRequestedItemGuid != itemGuid) {
@@ -400,6 +443,7 @@ class PlayerController(
             lastTranscodeRecoveryAtMs = 0L
         }
         releasePlayer()
+        onlineRetry = retry
         playbackOwner = AppGraph.posters?.namespace
         // Opening a new item must always re-detect its format. The previous
         // item's VR/SBS override is only reused when the caller passes it
@@ -415,6 +459,7 @@ class PlayerController(
             playing = false,
             error = null,
             canRetryAudio = false,
+            canRetryOnline = false,
             subtitleText = "",
             subtitleBitmap = null,
             subtitleBitmapPosition = 0f,
@@ -435,18 +480,36 @@ class PlayerController(
             formatSelection = requestedFormat,
         )
         prepareJob = scope.launch {
+            var actualItem = itemGuid
+            var failedCachePosition: Int? = null
+            var openingCache = false
             try {
+                // A queued stop/seek must reach disk before a rapid return to this title.
+                val resume = if (!replacing && sample == null && !previewingOffline &&
+                    !bypassCache && !forceCompatibleTranscode && AppGraph.isInitialized()) {
+                    withContext(localProgressWriter) { AppGraph.cachedProgress.target(itemGuid, requestedMediaGuid) }
+                } else null
+                if (resume?.cacheId != null) actualItem = OfflineMedia.PREFIX + resume.cacheId
+                val requestedSec = if (resume == null) initialSec else {
+                    val position = AppGraph.cachedProgress.resume(resume, ::askResume)
+                    check(playbackOwner == AppGraph.posters?.namespace) { "登录已变化，请重新打开影片" }
+                    if (position > 0) allowOpeningSkip = false
+                    position
+                }
                 val plan = withContext(Dispatchers.IO) {
+                    check(retry == null || retry.active()) { "无法确认原片，请返回后重试" }
                     if (sample != null || itemGuid == LocalDemo.ID) {
                         check(sample != null && itemGuid == LocalDemo.ID)
                         check(sample.fromLibrary == (AppGraph.currentAccount() != null))
                         sample.plan(audioGuid, subtitleGuid, autoSubtitle)
-                    } else if (itemGuid.startsWith(OfflineMedia.PREFIX)) {
-                        OfflineMedia.plan(itemGuid, audioGuid, subtitleGuid, autoSubtitle)
+                    } else if (actualItem.startsWith(OfflineMedia.PREFIX)) {
+                        openingCache = true
+                        failedCachePosition = requestedSec
+                        OfflineMedia.plan(actualItem, audioGuid, subtitleGuid, autoSubtitle)
                     } else repository.resolvePlayback(
                         itemGuid = itemGuid,
                         sourceIndex = sourceIndex,
-                        sourceMediaGuid = requestedMediaGuid,
+                        sourceMediaGuid = resume?.mark?.key?.file ?: requestedMediaGuid,
                         preferredFormat = requestedFormat,
                         subtitleGuid = subtitleGuid.orEmpty(),
                         audioGuid = audioGuid.orEmpty(),
@@ -456,6 +519,14 @@ class PlayerController(
                     )
                 }
                 if (currentGeneration != generation) return@launch
+                if (retry != null && (!retry.active() || !retry.target.matches(plan))) {
+                    plan.playLink?.let { link ->
+                        scope.launch(Dispatchers.IO) {
+                            if (AppGraph.authRepository.currentApi() === retry.api) runCatching { repository.releasePlayback(link) }
+                        }
+                    }
+                    error("无法确认原片，请返回后重试")
+                }
                 val resolvedFormat = if (requestedFormat == VideoFormat.AUTO) plan.format else requestedFormat
                 val useExoEngine = resolvedFormat != VideoFormat.MV_HEVC_3D
                 val directVrMode = resolvedFormat.isImmersive
@@ -479,6 +550,7 @@ class PlayerController(
                 prepared = false
                 val requestedMs = if (replacing) previousMs else (requestedSec ?: plan.startPositionSec) * 1000L
                 startPositionMs = playbackStartMs(requestedMs, plan.durationSec, replacing || preserveTranscodeRecovery || plan.demo != null)
+                if (plan.isOffline && plan.demo == null) lastReportedSec = (startPositionMs / 1000).toInt()
                 val volume = configStore.getPlayerVolume()
                 val initialDurationMs = plan.durationSec * 1000L
                 val sourceTrack = plan.videoTracks.getOrNull(plan.sourceIndex)
@@ -527,19 +599,20 @@ class PlayerController(
                     backendGeneration = currentGeneration,
                 )
                 startPolling(currentGeneration)
-                // Populate full episode/folder list asynchronously after playback starts
-                // so a 500-item folder fetch never stalls first-frame load.
-                if (!plan.isOffline) scope.launch {
+                // Folder pagination is cancellable and never delays the first frame.
+                if (!plan.isOffline) episodeJob = scope.launch directory@{
                     val loadedEpisodes = withContext(Dispatchers.IO) {
                         repository.loadEpisodesForPlayback(plan.playInfo)
                     }
-                    if (currentGeneration != generation || loadedEpisodes.isEmpty()) return@launch
-                    val currentPlan = _state.value.plan ?: return@launch
-                    if (currentPlan.itemGuid != plan.itemGuid) return@launch
+                    if (currentGeneration != generation || loadedEpisodes.isEmpty()) return@directory
+                    val currentPlan = _state.value.plan ?: return@directory
+                    if (currentPlan.itemGuid != plan.itemGuid) return@directory
                     val idx = loadedEpisodes.indexOfFirst { it.guid == currentPlan.playInfo.guid }
-                        .let { if (it >= 0) it else 0 }
+                    if (idx < 0) return@directory
+                    val updated = currentPlan.copy(episodes = loadedEpisodes, currentIndex = idx)
                     _state.value = _state.value.copy(
-                        plan = currentPlan.copy(episodes = loadedEpisodes, currentIndex = idx),
+                        plan = updated,
+                        endedWithNext = _state.value.phase == PlayerPhase.ENDED && updated.canStep(1),
                     )
                 }
                 val debugQuery = pendingSubtitleQuery
@@ -557,11 +630,14 @@ class PlayerController(
                 _state.value = _state.value.copy(
                     phase = PlayerPhase.ERROR,
                     playing = false,
-                    error = if (itemGuid.startsWith(OfflineMedia.PREFIX)) {
-                        (error as? OfflineOpenException)?.reason ?: OFFLINE_UNAVAILABLE
-                    } else error.message ?: "播放准备失败",
+                    error = when {
+                        actualItem.startsWith(OfflineMedia.PREFIX) -> (error as? OfflineOpenException)?.reason ?: OFFLINE_UNAVAILABLE
+                        retry != null -> "暂时无法在线播放，本机缓存和进度已保留"
+                        else -> error.message ?: "播放准备失败"
+                    },
                 )
                 releasePlayerInternal(keepError = true)
+                if (openingCache) offerOnlineRetry(currentGeneration, actualItem, failedCachePosition)
             }
         }
     }
@@ -1162,6 +1238,7 @@ class PlayerController(
             directRoute = factory.sessionState.route.opened
             val file = plan.originalFile
             val session = AppGraph.currentAccount()
+            val allowSavedPrefix = onlineRetry == null
             if (file == null || session == null || plan.target.isCloudDirect || plan.isTranscoding) factory
             else readAhead ?: WindowedSource(plan.target.url, factory) {
                 PlaybackWindow(
@@ -1176,7 +1253,7 @@ class PlayerController(
                     },
                     space = { AppGraph.downloadManager.availableForPlayback(appContext.cacheDir.usableSpace) },
                     prefix = {
-                        if (AppGraph.currentAccount()?.token == session.token)
+                        if (allowSavedPrefix && AppGraph.currentAccount()?.token == session.token)
                             OfflineMedia.savedPrefix(plan.itemGuid, file) else null
                     },
                 )
@@ -1248,7 +1325,7 @@ class PlayerController(
                         if (currentGeneration != generation) return@launch
                         playback.pause()
                         seek.reset()
-                        reportProgress(force = true)
+                        reportProgress(force = true, ended = true)
                         val hasNext = _state.value.plan?.canStep(1) == true
                         _state.value = _state.value.copy(
                             phase = PlayerPhase.ENDED,
@@ -1300,6 +1377,12 @@ class PlayerController(
                 override fun onAudioDecoderChanged(name: String) {
                     scope.launch {
                         if (currentGeneration == generation) _state.value = _state.value.copy(audioDecoderName = name)
+                    }
+                }
+
+                override fun onPlaybackAudioChanged(info: PlaybackAudioInfo) {
+                    scope.launch {
+                        if (currentGeneration == generation) _state.value = _state.value.copy(playbackAudio = info)
                     }
                 }
 
@@ -1444,7 +1527,7 @@ class PlayerController(
         clearPriority()
         val nextGen = ++generation
         directRoute = null
-        _state.value = _state.value.copy(videoDecoderName = "", audioDecoderName = "", colorPipelineLabel = "")
+        _state.value = _state.value.clearDecoderInfo().copy(colorPipelineLabel = "")
         val isHls = plan.target.isHlsStream
         if (!useCinemaEngine) {
             readAhead?.close()
@@ -1505,6 +1588,7 @@ class PlayerController(
                 playing = false,
                 error = if (plan.isOffline) OFFLINE_UNAVAILABLE else error.message ?: "切换播放引擎失败",
             )
+            if (plan.isOffline) offerOnlineRetry(nextGen, plan.itemGuid, (resumePosMs / 1000).toInt())
         }
     }
 
@@ -1575,7 +1659,7 @@ class PlayerController(
                     if (currentGeneration != generation) return@launch
                     playback.pause()
                     seek.reset()
-                    reportProgress(force = true)
+                    reportProgress(force = true, ended = true)
                     val hasNext = _state.value.plan?.canStep(1) == true
                     _state.value = _state.value.copy(
                         phase = PlayerPhase.ENDED,
@@ -1767,6 +1851,7 @@ class PlayerController(
             phase = PlayerPhase.ERROR, playing = false, canRetryAudio = canRetry,
             error = failure.message(fileIssue, canRetry),
         )
+        if (!canRetry) offerOnlineRetry(currentGeneration, plan.itemGuid, (_progress.value.positionMs / 1000).toInt())
     }
 
     internal fun retryOfflineAudio() {
@@ -1780,7 +1865,65 @@ class PlayerController(
         } catch (failed: RuntimeException) {
             Log.w(TAG, "Offline audio retry failed", failed)
             _state.value = current.copy(error = OFFLINE_UNAVAILABLE, canRetryAudio = false)
+            offerOnlineRetry(generation, current.plan.itemGuid, (_progress.value.positionMs / 1000).toInt())
         }
+    }
+
+    private class VerifiedRetry(val target: OnlineRetry, private val owner: AccountConfig, val api: FntvApi) {
+        fun active(): Boolean = Companion.active(owner, api)
+
+        companion object {
+            fun active(owner: AccountConfig, api: FntvApi): Boolean =
+                AppGraph.currentAccount() === owner && AppGraph.authRepository.currentApi() === api &&
+                    api.currentToken == owner.token && !AppGraph.offline.value && !AppGraph.configStore.offlineMode &&
+                    AppGraph.canConnect()
+        }
+    }
+
+    private fun offerOnlineRetry(currentGeneration: Int, key: String, positionSec: Int?) {
+        if (!key.startsWith(OfflineMedia.PREFIX) || previewingOffline || !AppGraph.isInitialized()) return
+        onlineRetryJob?.cancel()
+        onlineRetryJob = scope.launch {
+            combine(AppGraph.connectivity, AppGraph.offline, AppGraph.authRepository.account) { connected, offline, owner ->
+                owner?.takeIf { connected && !offline }
+            }.collectLatest { owner ->
+                if (generation != currentGeneration || _state.value.phase != PlayerPhase.ERROR) return@collectLatest
+                onlineRetry = null
+                _state.value = _state.value.copy(canRetryOnline = false)
+                if (owner == null || configStore.offlineMode) return@collectLatest
+                val api = AppGraph.authRepository.currentApi() ?: return@collectLatest
+                val copy = AppGraph.downloadManager.entries.value.singleOrNull { OfflineMedia.PREFIX + it.id == key }
+                val target = withContext(Dispatchers.IO) {
+                    onlineRetryFor(key, copy, owner, VerifiedRetry.active(owner, api), positionSec) {
+                        api.getStreamList(it, forDownload = true)
+                    }
+                } ?: return@collectLatest
+                val verified = VerifiedRetry(target, owner, api)
+                if (generation != currentGeneration || _state.value.phase != PlayerPhase.ERROR || !verified.active()) {
+                    return@collectLatest
+                }
+                onlineRetry = verified
+                _state.value = _state.value.copy(canRetryOnline = true)
+            }
+        }
+    }
+
+    internal fun retryOnline() {
+        val current = _state.value
+        val verified = onlineRetry ?: return
+        if (!current.canRetryOnline || current.phase != PlayerPhase.ERROR) return
+        val target = verified.target
+        if (!verified.active() || AppGraph.downloadManager.entries.value.none {
+                OfflineMedia.PREFIX + it.id == target.key && it.bytesTotal == target.size
+            }) {
+            _state.value = current.copy(canRetryOnline = false)
+            return
+        }
+        play(
+            itemGuid = target.itemGuid, sourceMediaGuid = target.fileGuid, startPositionSec = target.positionSec,
+            preferredFormat = current.formatSelection, autoSubtitle = !current.subtitlesDisabled,
+            subtitleGuid = current.selectedSubtitleGuid, bypassCache = true,
+        )
     }
 
     private fun cancelSubtitleSegmentFetches() {
@@ -2097,22 +2240,32 @@ class PlayerController(
         }
     }
 
-    private fun reportProgress(force: Boolean, keepAlive: Boolean = false) {
+    private fun reportProgress(force: Boolean, keepAlive: Boolean = false, ended: Boolean = _state.value.phase == PlayerPhase.ENDED) {
         val plan = _state.value.plan ?: return
         val currentProgress = _progress.value
-        val positionSec = (currentProgress.positionMs / 1000L).toInt()
+        val durationSec = (currentProgress.durationMs / 1000L).toInt().takeIf { it > 0 } ?: plan.durationSec
+        val positionSec = if (ended && durationSec > 0) durationSec else (currentProgress.positionMs / 1000L).toInt()
         if (plan.demo != null) {
             if (prepared) plan.demo.rememberPosition(positionSec)
             return
         }
         if (plan.isOffline) {
             if (previewingOffline) return
-            if (prepared && (force || positionSec != lastReportedSec)) {
+            if (prepared && (ended || positionSec != lastReportedSec)) {
                 lastReportedSec = positionSec
                 lastReportAt = System.currentTimeMillis()
                 val id = plan.itemGuid.removePrefix(OfflineMedia.PREFIX)
                 scope.launch(localProgressWriter) {
-                    runCatching { AppGraph.downloadManager.savePosition(id, positionSec) }
+                    val pending = try {
+                        AppGraph.cachedProgress.remember(id, positionSec, durationSec, ended)
+                    } catch (_: java.io.IOException) {
+                        // If internal storage fills up, still preserve the cache's own position.
+                        runCatching { AppGraph.downloadManager.savePosition(id, if (ended) 0 else positionSec) }
+                        null
+                    }
+                    if (pending != null) scope.launch(Dispatchers.IO) {
+                        AppGraph.cachedProgress.upload(pending)
+                    }
                 }
             }
             return
@@ -2123,8 +2276,6 @@ class PlayerController(
         if (!force && !isTranscodeKeepAlive && positionSec == lastReportedSec) return
         lastReportedSec = positionSec
         lastReportAt = System.currentTimeMillis()
-        val durationSec = (currentProgress.durationMs / 1000L).toInt().takeIf { it > 0 }
-            ?: plan.durationSec
         val subtitlesDisabled = _state.value.subtitlesDisabled
         val selectedSubtitleGuid = _state.value.selectedSubtitleGuid
         val selectedVideo = plan.videoTracks.getOrNull(plan.sourceIndex)
@@ -2145,11 +2296,14 @@ class PlayerController(
         val playLink = plan.playLink?.takeIf { plan.isTranscoding && it.isNotBlank() }
         val speed = _state.value.speed
         val guid = plan.playInfo.guid.ifBlank { plan.itemGuid }
-        val resumeSec = (playbackStartMs(currentProgress.positionMs, durationSec, replacing = false) / 1000L).toInt()
-        lastOnlineReport = reports.submit(guid, resumeSec) {
+        val resumeSec = if (ended) 0 else positionSec
+        val owner = playbackOwner
+        lastOnlineReport = reports.submit(guid, resumeSec, mediaGuid) {
             runCatching {
                 withContext(Dispatchers.IO) {
+                    if (owner != AppGraph.posters?.namespace) return@withContext
                     repository.recordProgress(
+                        owner = owner,
                         itemGuid = guid,
                         mediaGuid = mediaGuid,
                         videoGuid = videoGuid,
@@ -2172,6 +2326,11 @@ class PlayerController(
     }
 
     private fun releasePlayerInternal(keepError: Boolean = false) {
+        onlineRetryJob?.cancel()
+        onlineRetryJob = null
+        onlineRetry = null
+        episodeJob?.cancel()
+        episodeJob = null
         clearPriority()
         readAhead?.close()
         readAhead = null
@@ -2208,10 +2367,10 @@ class PlayerController(
         staticSubtitleCues = emptyList()
         embeddedSubtitleActive = false
         if (keepError) {
-            _state.value = _state.value.copy(videoDecoderName = "", audioDecoderName = "")
+            _state.value = _state.value.clearDecoderInfo()
         } else {
             _progress.value = PlayerProgressState()
-            _state.value = _state.value.copy(
+            _state.value = _state.value.clearDecoderInfo().copy(
                 phase = PlayerPhase.IDLE,
                 plan = null,
                 playing = false,
@@ -2220,8 +2379,6 @@ class PlayerController(
                 videoWidth = 0,
                 videoHeight = 0,
                 colorPipelineLabel = "",
-                videoDecoderName = "",
-                audioDecoderName = "",
                 locked = false,
             )
         }

@@ -1,5 +1,6 @@
 package com.yingqiao.bridge.data.download
 
+import com.yingqiao.bridge.data.remote.FntvApi
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -12,6 +13,8 @@ import okhttp3.Request
 import java.io.File
 import java.io.RandomAccessFile
 import java.util.concurrent.ConcurrentHashMap
+
+internal class IncompatibleOriginal : IllegalStateException("此片源与当前头显不兼容，无法离线缓存。")
 
 internal class Segment(
     val url: String, val headers: Map<String, String>, val label: String,
@@ -32,6 +35,7 @@ class DownloadManager(
     private val client = client.newBuilder().followRedirects(false).followSslRedirects(false).build()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     private val jobs = ConcurrentHashMap<String, Job>()
+    private val repairing = ConcurrentHashMap.newKeySet<String>()
     private val calls = ConcurrentHashMap<String, Call>()
     internal val traffic = TransferGate()
     private class DeferredTransfer : CancellationException()
@@ -58,7 +62,7 @@ class DownloadManager(
         promote: () -> Unit,
         resolve: suspend (DownloadEntry) -> TransferTarget,
     ) {
-        require(entry.storageVersion == 2 && entry.bytesTotal > 0)
+        require(!entry.downloadBlocked && entry.storageVersion == 2 && entry.bytesTotal > 0)
         if (jobs.containsKey(entry.id) || store.complete(entry)) return
         // A profile recovery can race the user cancelling a previously deferred task.
         if (entry.resumePending && store.find(entry.id)?.resumePending != true) return
@@ -83,6 +87,7 @@ class DownloadManager(
         resolve: suspend (DownloadEntry) -> TransferTarget,
     ) {
         require(entries.isNotEmpty() && entries.distinctBy { it.mediaGuid }.size == entries.size)
+        require(entries.none { it.downloadBlocked })
         val now = System.currentTimeMillis()
         val queue = entries.mapIndexed { i, entry ->
             check(entry.storageVersion == 2 && entry.sourceId.isNotBlank() && !jobs.containsKey(entry.id))
@@ -112,6 +117,10 @@ class DownloadManager(
                     try { transfer(target) } finally { _rate.value = null }
                 }
             } catch (cancel: CancellationException) { throw cancel }
+            catch (blocked: IncompatibleOriginal) {
+                ensureActive()
+                publish(queued.copy(status = DownloadStatus.FAILED, message = blocked.message.orEmpty()))
+            }
             catch (_: Exception) {
                 ensureActive()
                 publish(queued.copy(status = DownloadStatus.FAILED, message = "无法读取片源，请检查连接或重新登录"))
@@ -354,6 +363,66 @@ class DownloadManager(
     @Synchronized fun pauseAll() {
         (jobs.keys.toList() + entries.value.filter { it.resumePending }.map { it.id }).distinct().forEach(::pause)
     }
+
+    /** Repair is never a media transfer. Don't hold the queue lock during a request or parsing. */
+    internal suspend fun repairSubtitles(
+        expected: DownloadEntry,
+        connected: () -> Boolean,
+        list: suspend () -> FntvApi.StreamList,
+        fetch: suspend (String) -> String?,
+    ): SubtitleRepair {
+        if (!repairing.add(expected.id)) return SubtitleRepair.BUSY
+        try {
+            var current = matchingCopy(expected) ?: return SubtitleRepair.UNAVAILABLE
+            val missing = store.sidecars.missing(current)
+            if (missing.isEmpty()) return SubtitleRepair.COMPLETE
+            if (!connected()) return SubtitleRepair.OFFLINE
+            val streams = list()
+            if (streams.downloadFile(current) == null) return SubtitleRepair.UNAVAILABLE
+            val candidates = streams.subtitleStreams.filter { it.guid in missing }
+                .groupBy { it.guid }.values.mapNotNull { it.singleOrNull() }
+                .filter { it.mediaGuid == current.sourceId || (it.mediaGuid.isBlank() && streams.singleFile) }
+                .downloadableText()
+            for (track in candidates) {
+                currentCoroutineContext().ensureActive()
+                if (!connected()) return SubtitleRepair.OFFLINE
+                current = matchingCopy(current) ?: return SubtitleRepair.UNAVAILABLE
+                val bytes = if (store.sidecars.exists(current, track.guid)) null
+                    else store.sidecars.fetchText(track.guid, fetch) ?: continue
+                currentCoroutineContext().ensureActive()
+                // Deletion, a new download and a position update can all race the request.
+                synchronized(this) {
+                    val latest = matchingCopy(current) ?: return SubtitleRepair.UNAVAILABLE
+                    if (!connected()) return SubtitleRepair.OFFLINE
+                    val merged = latest.withSidecar(track)
+                    if (bytes != null && !store.sidecars.write(merged, track.guid, bytes)) return SubtitleRepair.FAILED
+                    current = merged.copy(updatedAt = maxOf(latest.updatedAt + 1, System.currentTimeMillis()))
+                    store.upsert(current)
+                    _entries.value = store.list()
+                }
+            }
+            return when {
+                store.sidecars.missing(current).isEmpty() -> SubtitleRepair.COMPLETE
+                candidates.size < missing.size -> SubtitleRepair.UNAVAILABLE
+                else -> SubtitleRepair.FAILED
+            }
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: java.io.IOException) {
+            return SubtitleRepair.OFFLINE
+        } catch (_: Exception) {
+            return SubtitleRepair.FAILED
+        } finally {
+            repairing.remove(expected.id)
+        }
+    }
+
+    private fun matchingCopy(expected: DownloadEntry): DownloadEntry? =
+        store.find(expected.id)?.takeIf { current ->
+            current.copy(positionSec = expected.positionSec, positionUpdated = expected.positionUpdated) == expected &&
+                localFileOrNull(current) != null
+        }
+
     @Synchronized internal fun delete(expected: DownloadEntry) {
         val current = checkNotNull(store.find(expected.id))
         check(current.storageVersion == 2 && current.sourceId.isNotBlank())

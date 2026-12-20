@@ -156,7 +156,11 @@ fun PlayerWindowScreen(onExit: () -> Unit) {
                 }
             }
         } else {
-            PlayerWindowLoading(shell.error, onExit, if (shell.canRetryAudio) controller::retryOfflineAudio else null)
+            PlayerWindowLoading(
+                shell.error, onExit,
+                if (shell.canRetryAudio) controller::retryOfflineAudio else null,
+                if (shell.canRetryOnline) controller::retryOnline else null,
+            )
         }
 
         if (!shell.hasActiveBackend || shell.error != null) return@BoxWithConstraints

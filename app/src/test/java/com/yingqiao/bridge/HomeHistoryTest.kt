@@ -5,6 +5,7 @@ import com.yingqiao.bridge.domain.model.MediaLibrary
 import com.yingqiao.bridge.domain.model.PlayListItem
 import com.yingqiao.bridge.ui.common.BACKDROP_WIDTH
 import com.yingqiao.bridge.ui.home.HomeUiState
+import com.yingqiao.bridge.ui.home.hasResumePosition
 import com.yingqiao.bridge.ui.home.firstImages
 import com.yingqiao.bridge.ui.home.pageDots
 import org.junit.Assert.assertEquals
@@ -36,6 +37,16 @@ class HomeHistoryTest {
         val local = remote.copy(tsSec = 85)
         val state = HomeUiState(continueWatching = listOf(other, remote, other))
         assertEquals(listOf(local, other), state.withLocalHistory(listOf(local)).continueWatching)
+    }
+
+    @Test fun doNotOfferAnotherCutOrACompletedLocalCopy() {
+        val remote = PlayListItem("movie", "Film", fileGuid = "a", tsSec = 3600, durationSec = 7200)
+        val state = HomeUiState(continueWatching = listOf(remote))
+        val other = remote.copy(fileGuid = "b", tsSec = 1200)
+        assertEquals(listOf(remote), state.withLocalHistory(listOf(other)).continueWatching)
+        assertTrue(state.withLocalHistory(emptyList(), setOf("movie")).continueWatching.isEmpty())
+        assertTrue(remote.copy(tsSec = 7199).hasResumePosition())
+        assertTrue(!remote.copy(tsSec = 7200).hasResumePosition())
     }
 
     @Test fun carouselWarmsOnlyFirstTwoFullSizeImages() {

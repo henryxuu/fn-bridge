@@ -14,15 +14,15 @@ internal class OnlinePlaybackReports(
     private val nowMs: () -> Long,
     private val session: () -> String?,
 ) {
-    private data class Report(val seconds: Int, val time: Long, val write: Job)
+    private data class Report(val seconds: Int, val time: Long, val write: Job, val file: String)
     private val reports = mutableMapOf<Pair<String?, String>, Report>()
 
     private fun Report.isCurrent(now: Long) = !write.isCompleted || now - time < 15_000L
 
-    fun recentPosition(guid: String): Int? =
-        reports[session() to guid]?.takeIf { it.isCurrent(nowMs()) }?.seconds
+    fun recentPosition(guid: String, file: String = ""): Int? =
+        reports[session() to guid]?.takeIf { (file.isBlank() || file == it.file) && it.isCurrent(nowMs()) }?.seconds
 
-    fun submit(guid: String, seconds: Int, send: suspend () -> Unit): Job {
+    fun submit(guid: String, seconds: Int, file: String = "", send: suspend () -> Unit): Job {
         val now = nowMs()
         reports.entries.removeAll { !it.value.isCurrent(now) }
         val owner = session()
@@ -32,7 +32,7 @@ internal class OnlinePlaybackReports(
             previous?.join()
             if (owner == session()) send()
         }
-        reports[key] = Report(seconds, now, write)
+        reports[key] = Report(seconds, now, write, file)
         return write
     }
 }

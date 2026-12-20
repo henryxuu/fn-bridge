@@ -55,7 +55,9 @@ class PlayerSessionTest {
 
     @Test fun reopenKeepsMillisecondPositionEvenDuringEndCredits() {
         assertEquals(7_198_123L, playbackStartMs(7_198_123L, 7200, true))
-        assertEquals(0L, playbackStartMs(7_198_123L, 7200, false))
+        assertEquals(7_198_123L, playbackStartMs(7_198_123L, 7200, false))
+        assertEquals(6_960_000L, playbackStartMs(116 * 60_000L, 7200, false))
+        assertEquals(0L, playbackStartMs(7_200_000L, 7200, false))
         assertEquals(7_199_500L, playbackStartMs(Long.MAX_VALUE, 7200, true))
         assertEquals(0L, playbackStartMs(-100L, 7200, true))
         assertEquals(52_015L, playbackStartMs(52_015L, 0, false))

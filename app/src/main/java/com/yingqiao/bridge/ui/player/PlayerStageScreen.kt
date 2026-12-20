@@ -170,7 +170,12 @@ fun PlayerStageScreen() {
         // Switching a dome to a flat movie changes the reference frame, not the playback session.
         key(state.effectiveFormat().isImmersive) { PlayerScene(state, controller, closeStage, visit) }
     } else {
-        StageLoading(state.error, closeStage, if (state.canRetryAudio) controller::retryOfflineAudio else null, visit.eye)
+        StageLoading(
+            state.error, closeStage,
+            if (state.canRetryAudio) controller::retryOfflineAudio else null,
+            if (state.canRetryOnline) controller::retryOnline else null,
+            visit.eye,
+        )
     }
 }
 

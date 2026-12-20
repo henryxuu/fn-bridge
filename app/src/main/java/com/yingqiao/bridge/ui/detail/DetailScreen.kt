@@ -73,11 +73,13 @@ import com.yingqiao.bridge.ui.common.PageHorizontalPadding
 import com.yingqiao.bridge.ui.common.PosterImage
 import com.yingqiao.bridge.ui.common.PrimaryAction
 import com.yingqiao.bridge.ui.common.ScreenTitle
+import com.yingqiao.bridge.ui.common.audioSummary
 import com.yingqiao.bridge.ui.common.formatBitrate
 import com.yingqiao.bridge.ui.common.formatDurationLong
 import com.yingqiao.bridge.ui.common.formatFileSize
 import com.yingqiao.bridge.ui.common.formatRating
 import com.yingqiao.bridge.ui.common.formatYear
+import com.yingqiao.bridge.ui.common.languageName
 import com.yingqiao.bridge.ui.detail.components.EpisodeCard
 import com.yingqiao.bridge.ui.theme.BrowseColors
 
@@ -161,7 +163,8 @@ fun DetailRoute(
     val detail by viewModel.state.collectAsStateWithLifecycle()
     // The detail ViewModel can outlive the player. Update the visible position on
     // return without reloading the whole page or resetting the selected source.
-    val positionOnReturn = remember(viewModel) { AppGraph.playerController.recentOnlinePosition(guid) }
+    val file = detail.selectedSource?.mediaGuid.orEmpty()
+    val positionOnReturn = remember(viewModel, file) { AppGraph.playerController.recentOnlinePosition(guid, file) }
     val state = detail.withResumePosition(positionOnReturn)
     val entries by AppGraph.downloadManager.entries.collectAsStateWithLifecycle()
     val draft = remember(state.item, state.selectedSource, state.sourcesTargetGuid) {
@@ -171,7 +174,9 @@ fun DetailRoute(
     }
     val local = entries.firstOrNull { it.id == draft?.id && it.status == DownloadStatus.DONE && OfflineMedia.owned(it) }
     DetailScreen(
-        draft = draft, local = local, state = state, readOnly = false,
+        draft = draft, local = local, state = if (local == null) state else state.copy(
+            item = state.item?.copy(watchedTs = local.positionSec),
+        ), readOnly = false,
         onBack = onBack,
         onRetry = { viewModel.dispatch(DetailEvent.Refresh) },
         onSelectSeason = { viewModel.dispatch(DetailEvent.SelectSeason(it)) },
@@ -644,7 +649,7 @@ private fun DetailHero(
                     if (!readOnly || local != null || bundledArtwork != null) PrimaryAction(
                         label = when {
                             onRestart != null && item.watchedTs > 0 -> "继续播放  " + formatDuration(item.watchedTs)
-                            local != null && local.positionSec > 0 -> "继续离线播放"
+                            local != null && local.positionSec > 0 -> "继续播放  " + formatDuration(local.positionSec)
                             local != null -> "离线播放"
                             !item.watched && item.watchedTs > 0 -> "继续播放"
                             else -> stringResource(R.string.detail_btn_play)
@@ -665,7 +670,9 @@ private fun DetailHero(
                     if (!readOnly && item.type.cacheKind == CacheKind.EPISODES) {
                         DetailChip("选集缓存", false, onCacheEpisodes)
                     } else if (local != null) DetailChip("删除缓存", false, { onDelete(local) })
-                    else if (draft != null && source != null) DownloadAction(draft, source)
+                    else if (draft != null && source != null) DownloadAction(draft, source,
+                        alternative = sources.any { it.mediaGuid != source.mediaGuid && it.cacheable() &&
+                            it.offlineNotice?.blocksDownload != true })
                 }
                 if (deletionFailed) Text("缓存删除失败，请重新选择后再试", color = colors.danger,
                     fontSize = 15.sp, modifier = Modifier.padding(top = 12.dp))
@@ -768,7 +775,8 @@ private fun DetailFileInfoCard(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            val summary = listOf(specText, formatFileSize(source.fileSize)).filter { it.isNotBlank() }
+            val summary = listOf(specText, formatFileSize(source.fileSize), audioSummary(source.audio))
+                .filter { it.isNotBlank() }
             Text(summary.joinToString("  ·  ").ifBlank { "文件信息" }, modifier = Modifier.weight(1f),
                 color = BrowseColors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
             DetailChip(if (open) "收起" else "文件与音字幕", false, { open = !open })
@@ -808,12 +816,3 @@ private fun InfoLine(label: String, value: String) {
 private fun dateText(value: Long): String = if (value <= 0) "" else
     java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.CHINA)
         .format(java.util.Date(if (value < 10_000_000_000L) value * 1000L else value))
-
-private fun languageName(code: String) = when (code.lowercase().substringBefore('-')) {
-    "zh", "chi", "zho", "chs", "cht", "cmn" -> "中文"
-    "en", "eng" -> "英语"
-    "ja", "jpn" -> "日语"
-    "ko", "kor" -> "韩语"
-    "und" -> ""
-    else -> code
-}

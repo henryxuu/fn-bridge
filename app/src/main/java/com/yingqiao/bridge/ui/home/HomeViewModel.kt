@@ -91,7 +91,7 @@ class HomeViewModel(
             }
 
             // History and libraries can each start painting while the other request is pending.
-            val history = launch {
+            val history = launch loadHistory@{
                 val items = fetch("continueWatching") {
                     // Start decoding as soon as the response arrives, even if the UI is busy.
                     repository.continueWatching().also { warm(it.firstImages()) }
@@ -101,6 +101,14 @@ class HomeViewModel(
                         continueWatching = items ?: current.continueWatching,
                         historyError = if (items == null) AppGraph.appContext.getString(R.string.home_history_error) else "",
                     )
+                }
+                if (refresh && items != null && posters === AppGraph.posters) {
+                    val owner = AppGraph.currentAccount() ?: return@loadHistory
+                    val recentIds = items.map { it.guid }.toSet()
+                    viewModelScope.launch(Dispatchers.IO) {
+                        val ids = AppGraph.downloadManager.entries.value.filter { it.mediaGuid in recentIds }
+                        AppGraph.cachedProgress.refresh(owner, ids.map { it.id }.toSet())
+                    }
                 }
             }
             val libraries = fetch("libraries", repository::libraries)

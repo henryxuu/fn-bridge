@@ -12,8 +12,8 @@ android {
         applicationId = "com.yingqiao.bridge"
         minSdk = 35
         targetSdk = 35
-        versionCode = 30
-        versionName = "1.0.1"
+        versionCode = 31
+        versionName = "1.0.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters.add("arm64-v8a") }

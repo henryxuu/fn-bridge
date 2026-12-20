@@ -53,6 +53,7 @@ interface MediaRepository {
     ): PlaybackPlan
 
     suspend fun recordProgress(
+        owner: String?,
         itemGuid: String,
         mediaGuid: String,
         videoGuid: String,

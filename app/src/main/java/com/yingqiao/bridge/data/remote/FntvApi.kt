@@ -193,12 +193,14 @@ class FntvApi(
         includeFolders: Boolean = true,
         excludeGroupedVideo: Boolean = true,
         parentGuid: String = "",
+        videoDirectory: Boolean = false,
     ): ItemListPage {
         val body = JSONObject()
             .put("ancestor_guid", ancestorGuid)
             .put(
                 "tags",
-                tags ?: JSONObject().put(
+                if (videoDirectory) JSONObject().put("type", JSONArray().put("Video"))
+                else tags ?: JSONObject().put(
                     "type",
                     JSONArray().apply {
                         put("Movie")
@@ -216,17 +218,23 @@ class FntvApi(
         if (parentGuid.isNotBlank()) {
             body.put("parent_guid", parentGuid)
         }
-        if (!includeFolders) {
+        if (!includeFolders && !videoDirectory) {
             body.optJSONObject("tags")?.put("type", JSONArray().apply { put("Movie"); put("TV"); put("Video") })
         }
         val response = call("/v/api/v1/item/list", "POST", body = body)
         if (!includeFolders && !response.success) throw java.io.IOException("无法获取最近添加的影片")
+        if (videoDirectory && !response.success) return ItemListPage()
         val data = response.obj() ?: return ItemListPage()
         val list = data.arr("list")
         val items = buildList {
             if (list != null) {
                 for (index in 0 until list.length()) {
-                    val json = list.optJSONObject(index) ?: continue
+                    // Skipping an invalid row would turn a non-adjacent video into "next".
+                    val json = list.optJSONObject(index)
+                    if (json == null) {
+                        if (videoDirectory) return ItemListPage()
+                        continue
+                    }
                     add(parseMediaItem(json))
                 }
             }
@@ -366,6 +374,14 @@ class FntvApi(
         }
     }
 
+    // Ask for the last played file without suggesting a new file. Some servers
+    // echo a requested media_guid while returning an item-level timestamp.
+    internal suspend fun resumeInfo(item: String): JSONObject? {
+        val result = call("/v/api/v1/play/info", "POST", JSONObject().put("item_guid", item),
+            allowApiRedirect = false, timeoutSeconds = 3)
+        return result.takeIf { it.success && !it.tokenInvalid }?.obj()
+    }
+
     suspend fun getPlayInfo(itemGuid: String, mediaGuid: String = ""): PlayInfo? {
         val body = JSONObject().put("item_guid", itemGuid)
         if (mediaGuid.isNotBlank()) body.put("media_guid", mediaGuid)
@@ -426,6 +442,7 @@ class FntvApi(
         if (forDownload && !response.success &&
             (response.httpCode == 0 || response.httpCode == 408 || response.httpCode == 429 || response.httpCode in 500..599))
             throw java.io.IOException("片源服务暂不可用")
+        if (forDownload && !response.success) return StreamList()
         val data = response.obj() ?: return StreamList()
         return StreamList(
             videoStreams = parseVideoStreams(data.arr("video_streams")),
@@ -645,6 +662,7 @@ class FntvApi(
         playLink: String? = null,
         resolution: String = "",
         bitrate: Long = 0L,
+        cachedPlayback: Boolean = false,
     ): Boolean {
         val body = JSONObject(
             buildRecordPlayStatusFields(
@@ -666,7 +684,8 @@ class FntvApi(
         } else {
             emptyMap()
         }
-        val response = call("/v/api/v1/play/record", "POST", body = body, extraHeaders = extraHeaders)
+        val response = call("/v/api/v1/play/record", "POST", body = body, extraHeaders = extraHeaders,
+            allowApiRedirect = !cachedPlayback, timeoutSeconds = if (cachedPlayback) 4 else 30)
         if (!playLink.isNullOrBlank()) {
             Log.i(
                 "FntvPlayer",
@@ -1186,6 +1205,7 @@ internal fun parseMediaItem(json: JSONObject): MediaItem {
 
 private fun parsePlayListItem(json: JSONObject): PlayListItem {
     return PlayListItem(
+        fileGuid = json.str("media_guid"),
         guid = json.str("guid"),
         title = json.str("title"),
         tvTitle = json.str("tv_title"),

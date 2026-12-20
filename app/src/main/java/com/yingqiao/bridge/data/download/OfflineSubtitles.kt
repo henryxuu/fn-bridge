@@ -6,6 +6,7 @@ import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import org.json.JSONObject
 
 internal const val MAX_SIDECARS = 6
 internal const val MAX_SUBTITLE_BYTES = 4L * 1024 * 1024
@@ -25,6 +26,25 @@ internal fun suggestedSubtitles(tracks: List<SubtitleTrack>): List<String> {
     return chinese.ifEmpty { options.take(1) }.take(MAX_SIDECARS).map { it.guid }
 }
 
+internal enum class SubtitleRepair(val message: String) {
+    COMPLETE(""),
+    OFFLINE("连接飞牛后可补下字幕"),
+    UNAVAILABLE("无法确认原片或所选字幕已移除"),
+    FAILED("部分字幕未能保存，请稍后重试"),
+    BUSY("正在补下字幕…"),
+}
+
+/** Only append the repaired external track. Keep the original audio, video and embedded tracks. */
+internal fun DownloadEntry.withSidecar(track: SubtitleTrack): DownloadEntry {
+    val info = JSONObject(metadata)
+    val subs = info.getJSONArray("subs")
+    if ((0 until subs.length()).none { subs.getJSONObject(it).optString("id") == track.guid }) {
+        subs.put(JSONObject().put("id", track.guid).put("name", track.title).put("lang", track.language)
+            .put("format", track.format).put("external", true))
+    }
+    return copy(metadata = info.toString())
+}
+
 /** Store normalized text independently of the download index, keyed by owner, version and track. */
 internal class OfflineSubtitles(private val root: File) {
     private fun path(e: DownloadEntry, id: String): File {
@@ -33,28 +53,50 @@ internal class OfflineSubtitles(private val root: File) {
     }
     fun exists(e: DownloadEntry, id: String) = path(e, id).let { it.isFile && it.length() in 1..MAX_SUBTITLE_BYTES }
 
+    fun missing(e: DownloadEntry): List<String> {
+        if (e.status != DownloadStatus.DONE || e.sidecarIds.isEmpty()) return emptyList()
+        val rows = runCatching { JSONObject(e.metadata).getJSONArray("subs") }.getOrNull() ?: return emptyList()
+        val indexed = (0 until rows.length()).mapNotNull {
+            rows.optJSONObject(it)?.takeIf { row -> row.optBoolean("external") }?.optString("id")
+        }.toSet()
+        return e.sidecarIds.filter { it !in indexed || !exists(e, it) }
+    }
+
     fun read(e: DownloadEntry, id: String): String? =
         if (id !in e.sidecarIds || !exists(e, id)) null else path(e, id).readText()
+
+    fun write(e: DownloadEntry, id: String, bytes: ByteArray): Boolean {
+        if (exists(e, id)) return true
+        val file = path(e, id)
+        val temp = File(root, file.name + ".tmp")
+        return try {
+            temp.writeBytes(bytes)
+            temp.renameTo(file)
+        } catch (_: java.io.IOException) {
+            false
+        } finally {
+            temp.delete()
+        }
+    }
+
+    suspend fun fetchText(id: String, fetch: suspend (String) -> String?): ByteArray? {
+        val bytes = fetch(id)?.toByteArray(Charsets.UTF_8) ?: return null
+        currentCoroutineContext().ensureActive()
+        return bytes.takeIf { it.size <= MAX_SUBTITLE_BYTES && SubtitleParser.parse(it).isNotEmpty() }
+    }
 
     suspend fun save(e: DownloadEntry, candidates: List<SubtitleTrack>, fetch: suspend (String) -> String?): List<SubtitleTrack> {
         val choices = candidates.downloadableText().filter { it.guid in e.sidecarIds }.take(MAX_SIDECARS)
         return choices.filter { track ->
             currentCoroutineContext().ensureActive()
-            val file = path(e, track.guid)
-            val temp = File(root, file.name + ".tmp")
             try {
                 if (exists(e, track.guid)) return@filter true
-                val bytes = fetch(track.guid)?.toByteArray(Charsets.UTF_8) ?: return@filter false
-                currentCoroutineContext().ensureActive()
-                if (bytes.size > MAX_SUBTITLE_BYTES || SubtitleParser.parse(bytes).isEmpty()) return@filter false
-                temp.writeBytes(bytes)
-                temp.renameTo(file)
+                val bytes = fetchText(track.guid, fetch) ?: return@filter false
+                write(e, track.guid, bytes)
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (_: Exception) {
                 false
-            } finally {
-                temp.delete()
             }
         }
     }

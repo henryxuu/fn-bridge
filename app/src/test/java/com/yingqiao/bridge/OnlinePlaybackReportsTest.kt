@@ -45,6 +45,13 @@ class OnlinePlaybackReportsTest {
         assertEquals(77, reports.recentPosition("same-id"))
     }
 
+    @Test fun quickReturnDoesNotApplyThePreviousCutsSeek() = runBlocking {
+        val reports = OnlinePlaybackReports(this, { 0L }) { "session" }
+        reports.submit("film", 6960, "director") {}.join()
+        assertEquals(6960, reports.recentPosition("film", "director"))
+        assertNull(reports.recentPosition("film", "theatrical"))
+    }
+
     @Test fun cachedDetailDoesNotOverrideFreshPlayInfo() {
         val page = DetailUiState(item = MediaItem("id", "movie", watchedTs = 12))
         assertNull(page.onlineStartSeconds("id"))

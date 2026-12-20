@@ -54,6 +54,9 @@ object AppGraph {
     lateinit var downloadManager: com.yingqiao.bridge.data.download.DownloadManager
         private set
 
+    internal lateinit var cachedProgress: com.yingqiao.bridge.data.progress.CachedProgress
+        private set
+
     fun init(context: Context) {
         if (initialized) return
         synchronized(this) {
@@ -80,6 +83,9 @@ object AppGraph {
                     .connectTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
                     .readTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
                     .build(),
+            )
+            cachedProgress = com.yingqiao.bridge.data.progress.CachedProgress(
+                appContext.noBackupFilesDir.resolve("playback-progress"), downloadManager,
             )
             authRepository.routes.watch(appContext, downloadManager.traffic::networkChanged)
             initialized = true

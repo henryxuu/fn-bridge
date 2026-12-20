@@ -19,10 +19,13 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.common.util.Util
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.decoder.ffmpeg.FfmpegAudioRenderer
+import androidx.media3.exoplayer.DecoderCounters
+import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlaybackException
@@ -157,6 +160,7 @@ internal interface Stereo2D3DPlaybackListener {
     }
     fun onVideoDecoderChanged(name: String) {}
     fun onAudioDecoderChanged(name: String) {}
+    fun onPlaybackAudioChanged(info: PlaybackAudioInfo) {}
     fun onColorPipelineChanged(description: String)
     fun onSubtitleUnavailable() {}
     fun onEmbeddedSubtitle(text: String)
@@ -434,6 +438,33 @@ internal class Stereo2D3DPlaybackEngine(
 
         // Report the actual selected components, including changes after a decoder fallback.
         player.addAnalyticsListener(object : AnalyticsListener {
+            private val audio = PlaybackAudioMonitor { if (!released.get()) listener.onPlaybackAudioChanged(it) }
+
+            override fun onAudioInputFormatChanged(
+                eventTime: AnalyticsListener.EventTime, format: Format, decoderReuseEvaluation: DecoderReuseEvaluation?,
+            ) {
+                // This callback also covers a NAS transcode, independently of the source track menu.
+                val codec = if (format.sampleMimeType == MimeTypes.AUDIO_E_AC3_JOC) "E-AC-3 JOC"
+                    else formatAudioCodecLabel(format.sampleMimeType, format.codecs)
+                audio.input(codec, format.channelCount)
+            }
+
+            override fun onAudioTrackInitialized(
+                eventTime: AnalyticsListener.EventTime, audioTrackConfig: AudioSink.AudioTrackConfig,
+            ) {
+                audio.outputInitialized(Util.isEncodingLinearPcm(audioTrackConfig.encoding), audioTrackConfig.channelConfig)
+            }
+
+            override fun onAudioTrackReleased(
+                eventTime: AnalyticsListener.EventTime, audioTrackConfig: AudioSink.AudioTrackConfig,
+            ) {
+                audio.outputReleased()
+            }
+
+            override fun onAudioDisabled(eventTime: AnalyticsListener.EventTime, decoderCounters: DecoderCounters) {
+                audio.disabled()
+            }
+
             override fun onVideoDecoderInitialized(
                 eventTime: AnalyticsListener.EventTime, decoderName: String,
                 initializedTimestampMs: Long, initializationDurationMs: Long,

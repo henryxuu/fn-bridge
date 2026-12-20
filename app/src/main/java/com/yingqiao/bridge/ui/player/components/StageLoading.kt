@@ -24,6 +24,7 @@ internal fun StageLoading(
     error: String?,
     onClose: () -> Unit,
     onRetryAudio: (() -> Unit)? = null,
+    onRetryOnline: (() -> Unit)? = null,
     cinemaEye: CinemaPose? = null,
 ) {
     if (!showPreparation(error)) return
@@ -37,7 +38,7 @@ internal fun StageLoading(
         attachments = {
             AttachmentPanel(id = "stage-loading", size = size) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    PreparationContent(error, onClose, onRetryAudio)
+                    PreparationContent(error, onClose, onRetryAudio, onRetryOnline)
                 }
             }
         },

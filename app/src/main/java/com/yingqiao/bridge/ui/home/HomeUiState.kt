@@ -43,12 +43,17 @@ data class HomeUiState(
     val error: String = "",
     val account: HomeAccount = HomeAccount(),
 ) {
-    /** A saved copy and its server record share one resume card, with local progress first. */
-    internal fun withLocalHistory(local: List<PlayListItem>): HomeUiState {
-        val history = (local + continueWatching).filter { it.guid.isNotBlank() }.distinctBy { it.guid }
+    /** The cache position is updated only by local playback or a verified sync. */
+    internal fun withLocalHistory(local: List<PlayListItem>, finished: Set<String> = emptySet()): HomeUiState {
+        val files = continueWatching.associate { it.guid to it.fileGuid }
+        val matched = local.filter { files[it.guid].isNullOrBlank() || files[it.guid] == it.fileGuid }
+        val history = (matched + continueWatching).filter { it.guid.isNotBlank() && it.guid !in finished }
+            .distinctBy { it.guid }
         return copy(continueWatching = history, additions = additions.withoutPlayback(history))
     }
 }
+
+internal fun PlayListItem.hasResumePosition() = tsSec > 0 && (durationSec <= 0 || tsSec < durationSec)
 
 sealed interface HomeEvent {
     data object Refresh : HomeEvent

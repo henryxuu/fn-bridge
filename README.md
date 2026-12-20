@@ -13,6 +13,8 @@ FN Bridge 是独立的第三方客户端，与飞牛、PICO 及上游项目无�
 |:---:|:---:|
 | [![窗口播放与底部控制条](docs/images/window.png)](docs/images/window.png) | [![私人影厅播放栏](docs/images/cinema.png)](docs/images/cinema.png) |
 
+**开发分支 V1.0.2（31）**　跨设备续播与离线播放改进正在验证。下方发布说明和截图对应 V1.0.1。详见[开发进度](RELEASE_PLAN.md)与[验证记录](docs/TESTING.md)。
+
 ## 第一次使用
 
 下载 [V1.0.1 源码压缩包](https://github.com/henryxuu/fn-bridge/archive/refs/tags/V1.0.1.zip) 或克隆仓库，按[构建指南](docs/BUILD.md)生成 APK 后安装到头显。源码压缩包不能直接安装。已有 V1.0 的用户请使用相同包名和签名覆盖升级。详见[本版变化](CHANGELOG.md)。

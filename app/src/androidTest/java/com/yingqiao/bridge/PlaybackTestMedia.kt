@@ -85,6 +85,7 @@ internal class PlaybackTestMedia(private val context: Context, private val demo:
     override suspend fun loadEpisodesForPlayback(playInfo: PlayInfo) = episodes
 
     override suspend fun recordProgress(
+        owner: String?,
         itemGuid: String, mediaGuid: String, videoGuid: String, audioGuid: String, subtitleGuid: String,
         positionSec: Int, durationSec: Int, speed: Float, playLink: String?, resolution: String, bitrate: Long,
     ): Boolean {

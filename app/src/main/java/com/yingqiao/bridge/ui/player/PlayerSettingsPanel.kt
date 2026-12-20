@@ -33,7 +33,10 @@ import com.yingqiao.bridge.data.remote.StreamRoute
 import com.yingqiao.bridge.data.remote.StreamTarget
 import com.yingqiao.bridge.domain.model.CloudStorageInfo
 import com.yingqiao.bridge.domain.model.VrHudPosition
+import com.yingqiao.bridge.ui.common.channelCountLabel
 import com.yingqiao.bridge.ui.common.formatBitrate
+import com.yingqiao.bridge.ui.common.receivedAudioLabel
+import com.yingqiao.bridge.ui.common.sourceAudioLabel
 import com.yingqiao.bridge.ui.theme.AppColors
 import com.yingqiao.bridge.ui.theme.bridgeSwitchColors
 import kotlinx.coroutines.delay
@@ -82,6 +85,15 @@ internal fun transportLabel(target: StreamTarget, opened: StreamRoute.Path?): In
         target.isCloudDirect || target.cloudType > 0 -> R.string.player_transport_cloud_proxy
         else -> R.string.player_transport_direct
     }
+}
+
+// The menu can contain decoder-enriched tracks. Only the original plan identifies the file's metadata.
+internal fun PlayerUiState.selectedSourceAudioLabel(): String {
+    val current = plan ?: return ""
+    val selected = selectedAudioGuid?.takeIf { it.isNotBlank() } ?: return ""
+    return current.audioTracks.singleOrNull {
+        it.guid == selected && (it.mediaGuid.isBlank() || it.mediaGuid == current.playInfo.mediaGuid)
+    }?.sourceAudioLabel().orEmpty()
 }
 
 @Composable
@@ -149,6 +161,10 @@ internal fun PlaybackDetails(state: PlayerUiState, controller: PlayerController)
         val unavailable = stringResource(R.string.player_info_decoder_unknown)
         DetailLine(stringResource(R.string.player_info_video_decoder), state.videoDecoderName.ifBlank { unavailable })
         DetailLine(stringResource(R.string.player_info_audio_decoder), state.audioDecoderName.ifBlank { unavailable })
+        val audio = state.playbackAudio
+        DetailLine("原片音轨", state.selectedSourceAudioLabel().ifBlank { unavailable })
+        DetailLine("实际接收", receivedAudioLabel(audio.receivedCodec, audio.receivedChannels).ifBlank { unavailable })
+        DetailLine("播放器输出", channelCountLabel(audio.outputChannels).ifBlank { unavailable })
         if (track != null) {
             DetailLine(
                 stringResource(R.string.player_info_resolution),

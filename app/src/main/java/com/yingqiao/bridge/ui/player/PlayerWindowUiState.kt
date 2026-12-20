@@ -17,6 +17,7 @@ internal data class PlayerWindowUiState(
     val videoHeight: Int = 0,
     val error: String? = null,
     val canRetryAudio: Boolean = false,
+    val canRetryOnline: Boolean = false,
 ) {
     val showsCaptionOverlay: Boolean
         get() = useSpatialCaptions(stereoEngine?.directSurfaceMode == true, nativeStereoContent, stereoEngine != null)
@@ -42,6 +43,7 @@ internal fun PlayerUiState.windowState(
         videoHeight = videoHeight,
         error = error,
         canRetryAudio = canRetryAudio,
+        canRetryOnline = canRetryOnline,
     )
 }
 

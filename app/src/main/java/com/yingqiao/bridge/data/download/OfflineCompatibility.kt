@@ -1,6 +1,7 @@
 package com.yingqiao.bridge.data.download
 
 import android.media.MediaCodecInfo.CodecProfileLevel as Profile
+import com.yingqiao.bridge.data.remote.FntvApi
 import com.yingqiao.bridge.data.repository.VideoFormatResolver
 import com.yingqiao.bridge.domain.model.MediaSourceOption
 import com.yingqiao.bridge.domain.model.OfflineNotice
@@ -8,7 +9,7 @@ import com.yingqiao.bridge.platform.DeviceCodecCapabilities
 import com.yingqiao.bridge.platform.LocalDecoders
 import com.yingqiao.bridge.platform.OfflineDecoders
 
-/** Advisory only. No stream request, trial playback or dependence on the NAS transcode result. */
+/** Only use the original's existing stream list and local playback paths. */
 internal object OfflineCompatibility {
     private val containers = setOf("mp4", "m4v", "mov", "mkv", "matroska", "webm", "ts", "m2ts", "mpegts")
     private val tenBitProfiles = mapOf(
@@ -17,6 +18,46 @@ internal object OfflineCompatibility {
         "video/av01" to setOf(Profile.AV1ProfileMain10, Profile.AV1ProfileMain10HDR10, Profile.AV1ProfileMain10HDR10Plus),
         "video/x-vnd.on2.vp9" to setOf(Profile.VP9Profile2, Profile.VP9Profile2HDR, Profile.VP9Profile2HDR10Plus),
     )
+
+    /** The catalogue collapses video tracks by file. Never infer a block from its first track. */
+    fun assess(source: MediaSourceOption, streams: FntvApi.StreamList, decoders: OfflineDecoders = LocalDecoders): OfflineNotice? =
+        confirmedBlock(streams, source.mediaGuid, decoders) ?: check(source, decoders)
+
+    // Only exact codec identifiers qualify. Size/profile reports, vendor aliases, unknown tracks,
+    // MV-HEVC's separate player and Dolby Vision's HEVC fallback remain advisory.
+    private val plainVideo = setOf("h264", "h.264", "avc", "avc1", "h265", "h.265", "hevc", "hev1", "hvc1",
+        "av1", "av01", "vp8", "vp9", "vp09", "mpeg4", "mpeg2video")
+    private val plainAudio = setOf("aac", "mp3", "flac", "opus", "vorbis")
+
+    fun confirmedBlock(
+        streams: FntvApi.StreamList, fileId: String, decoders: OfflineDecoders = LocalDecoders,
+    ): OfflineNotice? {
+        val file = streams.files.singleOrNull { fileId.isNotBlank() && it.guid == fileId } ?: return null
+        val name = file.fileName.ifBlank { file.path }
+        // A track with no owner in a multi-file listing might be a usable alternative.
+        fun possible(id: String) = id.isBlank() || id == fileId
+        fun identified(id: String) = id == fileId || (id.isBlank() && streams.singleFile)
+        val videos = streams.videoStreams.filter { possible(it.mediaGuid) }
+        if (videos.isEmpty() || videos.any { !identified(it.mediaGuid) || it.dvProfile > 0 ||
+                VideoFormatResolver.isMultiView(name, it.codecName) }) return null
+        if (videos.all { track ->
+                val codec = track.codecName.trim().lowercase()
+                val mime = DeviceCodecCapabilities.normalizeMimeType(codec)
+                track.guid.isNotBlank() && track.width > 0 && track.height > 0 &&
+                    codec in plainVideo && mime != null && runCatching { decoders.video(mime) }.getOrNull()?.isEmpty() == true
+            }) return OfflineNotice.NO_VIDEO_PATH
+
+        // The audio probe includes FFmpeg. Compressed surround formats may have a core track
+        // or an alternative output path, so absence of a matching MIME alone isn't conclusive.
+        val audio = streams.audioStreams.filter { possible(it.mediaGuid) }
+        if (audio.isNotEmpty() && audio.all { track ->
+                val codec = track.codecName.trim().lowercase()
+                val mime = audioMime(codec)
+                identified(track.mediaGuid) && track.guid.isNotBlank() && codec in plainAudio &&
+                    mime != null && runCatching { decoders.audio(mime) }.getOrNull() == false
+            }) return OfflineNotice.NO_AUDIO_PATH
+        return null
+    }
 
     fun check(source: MediaSourceOption, decoders: OfflineDecoders = LocalDecoders): OfflineNotice? {
         val video = runCatching { checkVideo(source, decoders) }.getOrDefault(OfflineNotice.UNKNOWN_DEVICE)

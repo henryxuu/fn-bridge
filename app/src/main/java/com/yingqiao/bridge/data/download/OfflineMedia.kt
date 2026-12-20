@@ -27,7 +27,8 @@ internal object OfflineMedia {
         val id = DownloadEntry.idOf(user.cacheServer, user.cacheUser, item.guid, source.mediaGuid)
         return DownloadEntry(id, item.guid, source.index, item.cacheTitle, source.fileName.substringAfterLast('/'),
             source.fileSize, 0, DownloadStatus.QUEUED, System.currentTimeMillis(), sourceId = source.mediaGuid,
-            episode = CachedEpisode.from(item), sidecarIds = suggestedSubtitles(source.subtitles))
+            episode = CachedEpisode.from(item), sidecarIds = suggestedSubtitles(source.subtitles),
+            downloadBlocked = source.offlineNotice?.blocksDownload == true)
     }
 
     fun ready(entry: DownloadEntry, manager: DownloadManager): Boolean =
@@ -48,7 +49,7 @@ internal object OfflineMedia {
 
     suspend fun startBatch(items: List<Pair<MediaItem, DownloadEntry>>) {
         val entries = items.map { it.second }
-        check(!AppGraph.configStore.offlineMode && entries.all(::owned))
+        check(!AppGraph.configStore.offlineMode && entries.all { !it.downloadBlocked && owned(it) })
         val loader = AppGraph.posters
         loader?.remember(items.map { it.first })
         check(loader === AppGraph.posters && !AppGraph.configStore.offlineMode && entries.all(::owned))
@@ -59,6 +60,19 @@ internal object OfflineMedia {
         if (AppGraph.configStore.offlineMode) return
         AppGraph.downloadManager.entries.value.filter { it.resumePending && owned(it) }
             .sortedBy { it.updatedAt }.forEach { runCatching { start(it, promote) } }
+    }
+
+    suspend fun repairSubtitles(entry: DownloadEntry): SubtitleRepair {
+        val auth = AppGraph.authRepository
+        if (!owned(entry)) return SubtitleRepair.UNAVAILABLE
+        val api = auth.currentApi() ?: return SubtitleRepair.OFFLINE
+        return AppGraph.downloadManager.repairSubtitles(
+            expected = entry,
+            connected = { !AppGraph.configStore.offlineMode && api === auth.currentApi() &&
+                owned(entry) && AppGraph.canConnect() },
+            list = { api.getStreamList(entry.mediaGuid, forDownload = true) },
+            fetch = { id -> api.downloadSubtitle(id, MAX_SUBTITLE_BYTES) },
+        )
     }
 
     private suspend fun resolve(entry: DownloadEntry): TransferTarget {
@@ -80,6 +94,8 @@ internal object OfflineMedia {
             } else list
         }
         val file = streams.downloadFile(entry) ?: error("所选片源已变化或无读取权限")
+        // The listing can change while queued, including recovery of older pending downloads.
+        if (OfflineCompatibility.confirmedBlock(streams, entry.sourceId) != null) throw IncompatibleOriginal()
         val candidates = streams.subtitleStreams.filter {
             it.mediaGuid == entry.sourceId || (it.mediaGuid.isBlank() && streams.singleFile)
         }
@@ -116,7 +132,8 @@ internal object OfflineMedia {
         val subtitles = JSONArray()
         streams.audioStreams.filter { it.mediaGuid == id || (it.mediaGuid.isBlank() && streams.singleFile) }.forEach {
             audio.put(JSONObject().put("id", it.guid).put("name", it.title).put("lang", it.language)
-                .put("codec", it.codecName).put("channels", it.channels).put("default", it.isDefault))
+                .put("codec", it.codecName).put("channels", it.channels).put("default", it.isDefault)
+                .put("layout", it.layout).put("sampleRate", it.sampleRate))
         }
         streams.subtitleStreams.filter {
             !it.isExternal && (it.mediaGuid == id || (it.mediaGuid.isBlank() && streams.singleFile))
@@ -178,7 +195,8 @@ internal object OfflineMedia {
             colorTransfer=m.optString("transfer"), colorPrimaries=m.optString("primaries"))
         fun rows(key: String) = m.getJSONArray(key).let { a -> (0 until a.length()).map { a.getJSONObject(it) } }
         val audio = rows("audio").map { AudioTrack(it.getString("id"), it.optString("name"), it.optString("lang"),
-            it.optString("codec"), it.optInt("channels"), it.optBoolean("default"), e.sourceId) }
+            it.optString("codec"), it.optInt("channels"), it.optBoolean("default"), e.sourceId,
+            sampleRate = it.optInt("sampleRate"), layout = it.optString("layout")) }
         val subs = rows("subs").map { SubtitleTrack(it.getString("id"), it.optString("name"), it.optString("lang"),
             it.optString("format"), it.optBoolean("external"), it.optBoolean("bitmap"), e.sourceId) }
             .filter { !it.isExternal || hasSubtitle(it.guid) }

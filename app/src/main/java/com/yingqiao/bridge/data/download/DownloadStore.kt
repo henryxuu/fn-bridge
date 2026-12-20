@@ -45,6 +45,8 @@ data class DownloadEntry(
     val positionUpdated: Long = 0,
     val episode: CachedEpisode? = null,
     val sidecarIds: List<String> = emptyList(),
+    // Draft only. Blocked selections must never become persisted queue entries.
+    val downloadBlocked: Boolean = false,
 ) {
     fun belongsTo(server: String, account: String): Boolean =
         storageVersion == 2 && sourceId.isNotBlank() && server.isNotBlank() && account.isNotBlank() &&

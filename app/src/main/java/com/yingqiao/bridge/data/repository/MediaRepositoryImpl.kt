@@ -122,7 +122,7 @@ class MediaRepositoryImpl(
                 subtitles = streamList.subtitleStreams.filter { matches(it.mediaGuid) },
             )
             // Both detail and episode pickers load here on IO, before enabling confirmation.
-            if (source.cacheable()) source.copy(offlineNotice = OfflineCompatibility.check(source)) else source
+            if (source.cacheable()) source.copy(offlineNotice = OfflineCompatibility.assess(source, streamList)) else source
         }
     }
 
@@ -180,6 +180,7 @@ class MediaRepositoryImpl(
             catalogOptions, rawVideoTracks, choice, streamInfo.videoStream, playInfo,
         )
         val selected = videoTracks[selectedIndex]
+        val history = playInfo.forPlaybackFile(selected.mediaGuid, streamList.singleFile)
         val resolvedSourceOptions = if (catalogOptions.isNotEmpty()) {
             catalogOptions
         } else {
@@ -397,7 +398,7 @@ class MediaRepositoryImpl(
                     resolution = requestedResolution,
                     bitrate = requestedBitrate,
                     startTimestamp = if (startTimestampSec == MediaRepository.RESUME_FROM_HISTORY) {
-                        (playbackStartMs(playInfo.tsSec * 1000L, playInfo.durationSec, replacing = false) / 1000L).toInt()
+                        (playbackStartMs(history.tsSec * 1000L, history.durationSec, replacing = false) / 1000L).toInt()
                     } else startTimestampSec.coerceAtLeast(0),
                     audioEncoder = "aac",
                     audioGuid = audio?.guid.orEmpty(),
@@ -474,9 +475,7 @@ class MediaRepositoryImpl(
             else -> currentMedia.title
         }
 
-        // Do not block playback startup with a synchronous 500-item folder/episode
-        // fetch. Return the active item immediately; PlayerController populates
-        // the full episode list asynchronously right after playback begins.
+        // PlayerController resolves the season or nearby videos after playback begins.
         val resolvedEpisodes = listOf(
             Episode(
                 guid = playInfo.guid.ifBlank { itemGuid },
@@ -487,7 +486,7 @@ class MediaRepositoryImpl(
                 episodeNumber = currentMedia?.episodeNumber ?: 0,
                 poster = currentMedia?.poster.orEmpty(),
                 durationSec = playInfo.durationSec,
-                watchedTs = playInfo.tsSec,
+                watchedTs = history.tsSec,
             ),
         )
         val currentIndex = 0
@@ -520,7 +519,7 @@ class MediaRepositoryImpl(
         }
         return PlaybackPlan(
             itemGuid = playInfo.guid.ifBlank { itemGuid },
-            playInfo = playInfo.forPlaybackFile(selected.mediaGuid),
+            playInfo = history,
             videoTracks = videoTracks,
             audioTracks = resolvedAudioTracks,
             selectedAudioGuid = selectedAudio?.guid.orEmpty(),
@@ -540,7 +539,7 @@ class MediaRepositoryImpl(
             sourceIndex = selectedIndex,
             title = title.ifBlank { "飞牛影视" },
             subtitle = subtitle,
-            startPositionSec = playInfo.tsSec,
+            startPositionSec = history.tsSec,
             durationSec = playInfo.durationSec.takeIf { it > 0 }
                 ?: currentMedia?.durationSec
                 ?: 0,
@@ -560,7 +559,13 @@ class MediaRepositoryImpl(
 
     override suspend fun loadEpisodesForPlayback(playInfo: PlayInfo): List<Episode> {
         val api = runCatching { api() }.getOrNull() ?: return emptyList()
-        return runCatching { loadEpisodes(api, playInfo) }.getOrDefault(emptyList())
+        return try {
+            loadEpisodes(api, playInfo).takeIf { api === authRepository.currentApi() }.orEmpty()
+        } catch (cancel: kotlinx.coroutines.CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            emptyList()
+        }
     }
 
     private suspend fun loadEpisodes(api: FntvApi, playInfo: PlayInfo): List<Episode> {
@@ -569,12 +574,17 @@ class MediaRepositoryImpl(
                 api.getEpisodeList(playInfo.parentGuid)
             }
             playInfo.type == MediaType.VIDEO && playInfo.parentGuid.isNotBlank() -> {
-                api.getItemList(
-                    ancestorGuid = playInfo.parentGuid,
-                    pageSize = 500,
-                    sortColumn = "sort_title",
-                    sortType = "ASC",
-                ).list.map { item ->
+                val root = playInfo.item?.ancestorGuid.orEmpty().ifBlank { playInfo.parentGuid }
+                val folder = playInfo.parentGuid.takeUnless { it == root }.orEmpty()
+                videoPlaybackItems(playInfo) { page ->
+                    if (api !== authRepository.currentApi()) return@videoPlaybackItems ItemListPage()
+                    api.getItemList(
+                        ancestorGuid = root, parentGuid = folder, excludeGroupedVideo = folder.isEmpty(),
+                        page = page, pageSize = VIDEO_DIRECTORY_PAGE_SIZE,
+                        sortColumn = "sort_title", sortType = "ASC",
+                        videoDirectory = true,
+                    )
+                }.map { item ->
                     Episode(
                         guid = item.guid,
                         title = item.title,
@@ -595,6 +605,7 @@ class MediaRepositoryImpl(
     }
 
     override suspend fun recordProgress(
+        owner: String?,
         itemGuid: String,
         mediaGuid: String,
         videoGuid: String,
@@ -606,7 +617,10 @@ class MediaRepositoryImpl(
         playLink: String?,
         resolution: String,
         bitrate: Long,
-    ): Boolean = api().recordPlayStatus(
+    ): Boolean = api().also {
+        check(owner != null && owner == authRepository.posters?.namespace &&
+            it === authRepository.currentApi() && it.currentToken == authRepository.currentAccount()?.token)
+    }.recordPlayStatus(
         itemGuid = itemGuid,
         mediaGuid = mediaGuid,
         videoGuid = videoGuid,
@@ -1054,9 +1068,11 @@ object MediaSourceCatalog {
     }
 }
 
-// Keep item-level resume data, but never let progress reports fall back to a different file's tracks.
-internal fun PlayInfo.forPlaybackFile(id: String): PlayInfo =
-    if (id == mediaGuid) this else copy(mediaGuid = id, videoGuid = "", audioGuid = "", subtitleGuid = "")
+// An intentional in-player source switch supplies its own timestamp. Fresh starts
+// cannot borrow a different cut's history, even if both files belong to one movie.
+internal fun PlayInfo.forPlaybackFile(id: String, singleFile: Boolean = false): PlayInfo =
+    if (id == mediaGuid) this else copy(mediaGuid = id, videoGuid = "", audioGuid = "", subtitleGuid = "",
+        tsSec = if (singleFile && mediaGuid.isBlank()) tsSec else 0)
 
 private fun List<StreamFileInfo>.forSource(mediaGuid: String, singleSource: Boolean): StreamFileInfo? =
     firstOrNull { mediaGuid.isNotBlank() && it.guid == mediaGuid }

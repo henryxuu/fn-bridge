@@ -21,6 +21,8 @@ internal object LocalDecoders : OfflineDecoders {
                 .filterNot { it.isEncoder || it.name.endsWith(".secure", ignoreCase = true) }
                 .flatMap { codec -> codec.supportedTypes.map { it.lowercase() to codec } }
                 .groupBy({ it.first }, { it.second })
+                // An empty service response is not evidence against every file on the NAS.
+                .takeIf { map -> map.keys.any { it.startsWith("video/") } && map.keys.any { it.startsWith("audio/") } }
         }.getOrNull()
     }
     private val videos = ConcurrentHashMap<String, List<OfflineDecoders.Video>>()

@@ -63,9 +63,17 @@ internal fun SubtitleChoices(
 }
 
 @Composable
-internal fun OfflineHint(notice: OfflineNotice?) {
+internal fun OfflineHint(notice: OfflineNotice?, alternative: Boolean = false) {
     val message = when (notice) {
         null -> return
+        OfflineNotice.NO_VIDEO_PATH, OfflineNotice.NO_AUDIO_PATH -> {
+            val reason = if (notice == OfflineNotice.NO_VIDEO_PATH) "本机无法解码该文件的视频轨。"
+                else "本机无法解码该文件中的任何音轨。"
+            Text("此片源与当前头显不兼容，无法离线缓存。", color = BrowseColors.textPrimary, fontSize = 15.sp,
+                fontWeight = FontWeight.Medium)
+            Text(reason + if (alternative) "可改选其他片源。" else "", color = BrowseColors.textSecondary, fontSize = 14.sp)
+            return
+        }
         OfflineNotice.VIDEO_DECODER -> R.string.offline_video_decoder
         OfflineNotice.VIDEO_SIZE -> R.string.offline_video_size
         OfflineNotice.VIDEO_PROFILE -> R.string.offline_video_profile
@@ -85,13 +93,13 @@ internal fun OfflineHint(notice: OfflineNotice?) {
 }
 
 @Composable
-internal fun DownloadAction(entry: DownloadEntry, source: MediaSourceOption) {
+internal fun DownloadAction(entry: DownloadEntry, source: MediaSourceOption, alternative: Boolean) {
     var confirm by remember(entry.mediaGuid) { mutableStateOf(false) }
     var subs by remember(entry.id) { mutableStateOf(entry.sidecarIds) }
     val mgr = AppGraph.downloadManager
     val entries by mgr.entries.collectAsStateWithLifecycle()
     val saved = entries.find { it.id == entry.id }
-    if (saved != null) {
+    if (saved != null && (!entry.downloadBlocked || saved.active || saved.status == DownloadStatus.DONE)) {
         if (saved.status != DownloadStatus.DONE) TransferButton(saved)
         else Text("已离线", color = BrowseColors.textSecondary, fontSize = 15.sp)
     } else if (!confirm) {
@@ -108,11 +116,11 @@ internal fun DownloadAction(entry: DownloadEntry, source: MediaSourceOption) {
             if (entry.bytesTotal > 15L * 1024 * 1024 * 1024) {
                 Text("该版本超过 15 GB，请确认存储空间和网络流量", color = BrowseColors.textPrimary, fontSize = 15.sp)
             }
-            OfflineHint(source.offlineNotice)
-            key(entry.id) { SubtitleChoices(source.subtitles, subs) { subs = it } }
+            OfflineHint(source.offlineNotice, alternative)
+            if (!entry.downloadBlocked) key(entry.id) { SubtitleChoices(source.subtitles, subs) { subs = it } }
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (fitsBatch(listOf(choice), free)) TransferButton(choice, true)
-                else Text("存储空间不足", color = BrowseColors.danger)
+                if (!fitsBatch(listOf(choice), free)) Text("存储空间不足", color = BrowseColors.danger)
+                else if (!entry.downloadBlocked) key(entry.id) { TransferButton(choice, true) }
                 DetailChip("取消", false, { confirm = false })
             }
         }
@@ -340,12 +348,7 @@ internal fun DownloadsScreen(
                                 })
                         }
                         if (e.status == DownloadStatus.DONE && e.sidecarIds.isNotEmpty()) {
-                            val missing by produceState(false, e) {
-                                value = withContext(Dispatchers.IO) {
-                                    e.sidecarIds.any { !AppGraph.downloadStore.sidecars.exists(e, it) }
-                                }
-                            }
-                            if (missing) Text("有外挂字幕未保存", color = BrowseColors.danger, fontSize = 14.sp)
+                            SubtitleRepairAction(e, offline, managing)
                         }
                         if (e.status != DownloadStatus.DONE && !managing) {
                             Box(Modifier.fillMaxWidth().height(4.dp).background(BrowseColors.glassStrong)) {
@@ -364,6 +367,43 @@ internal fun DownloadsScreen(
             failed = count
             reset()
         }
+    }
+}
+
+@Composable
+private fun SubtitleRepairAction(entry: DownloadEntry, offline: Boolean, managing: Boolean) {
+    val missing by produceState(false, entry.id, entry.updatedAt, entry.metadata) {
+        value = withContext(Dispatchers.IO) { AppGraph.downloadStore.sidecars.missing(entry).isNotEmpty() }
+    }
+    if (!missing) return
+    Text("有外挂字幕未保存", color = BrowseColors.textSecondary, fontSize = 14.sp)
+    if (managing) return
+    val transfer by AppGraph.downloadManager.traffic.state.collectAsStateWithLifecycle()
+    if (offline || !transfer.online) {
+        Text(SubtitleRepair.OFFLINE.message, color = BrowseColors.textSecondary, fontSize = 14.sp)
+        return
+    }
+    val scope = rememberCoroutineScope()
+    var result by remember(entry.id, transfer.epoch) { mutableStateOf<SubtitleRepair?>(null) }
+    var busy by remember(entry.id) { mutableStateOf(false) }
+    if (busy) {
+        Text(SubtitleRepair.BUSY.message, color = BrowseColors.textSecondary, fontSize = 14.sp)
+    } else {
+        result?.message?.takeIf { it.isNotEmpty() }?.let {
+            Text(it, color = BrowseColors.textSecondary, fontSize = 14.sp)
+        }
+        DetailChip("补下字幕", false, {
+            if (!busy) {
+                busy = true
+                scope.launch {
+                    try {
+                        result = withContext(Dispatchers.IO) { OfflineMedia.repairSubtitles(entry) }
+                    } finally {
+                        busy = false
+                    }
+                }
+            }
+        })
     }
 }
 

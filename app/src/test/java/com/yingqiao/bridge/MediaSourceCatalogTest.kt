@@ -160,10 +160,11 @@ class MediaSourceCatalogTest {
     }
 
     @Test
-    fun switchingFilesRetainsPositionWithoutReusingOldTrackIdsInReports() {
+    fun newPlaybackDoesNotReuseAnotherFilesPositionOrTracks() {
         val old = PlayInfo("item", mediaGuid = "a", videoGuid = "v", audioGuid = "en", subtitleGuid = "zh", tsSec = 91)
         assertEquals(old, old.forPlaybackFile("a"))
-        assertEquals(PlayInfo("item", mediaGuid = "b", tsSec = 91), old.forPlaybackFile("b"))
+        assertEquals(PlayInfo("item", mediaGuid = "b"), old.forPlaybackFile("b"))
+        assertEquals(91, old.copy(mediaGuid = "").forPlaybackFile("b", singleFile = true).tsSec)
     }
 
     @Test

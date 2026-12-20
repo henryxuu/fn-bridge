@@ -20,6 +20,8 @@ import com.yingqiao.bridge.ui.player.PlayerStageViewModel
 import com.yingqiao.bridge.ui.player.StageMount
 import com.yingqiao.bridge.ui.player.effectiveFormat
 import com.yingqiao.bridge.ui.player.hasCustomColors
+import com.yingqiao.bridge.ui.player.selectedSourceAudioLabel
+import com.yingqiao.bridge.ui.player.stereo2d3d.PlaybackAudioInfo
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 import okhttp3.Request
@@ -119,6 +121,26 @@ class PlayerPlaybackRegressionTest {
         Thread.sleep(700) // Span multiple 200 ms progress polls.
         assertEquals(PlayerPhase.PAUSED, state.phase)
         assertEquals(before, position)
+    }
+
+    @Test fun audioDetailsFollowLiveSelectionAndClearWhenStopped() {
+        startDemo()
+        val engine = checkNotNull(controller.stereoEngine)
+        for (channels in listOf(2, 1, 2)) {
+            val track = state.audioTracks.single { it.channels == channels }
+            main { controller.selectAudio(track) }
+            await("audio input and PCM output for ${track.guid}") {
+                val current = state
+                current.selectedAudioGuid == track.guid &&
+                    current.playbackAudio.receivedCodec == "AAC" &&
+                    current.playbackAudio.receivedChannels == channels &&
+                    current.playbackAudio.outputChannels > 0
+            }
+            assertEquals(if (channels == 2) "AAC · 双声道" else "AAC · 单声道", state.selectedSourceAudioLabel())
+            assertSame(engine, controller.stereoEngine)
+        }
+        main { controller.stop() }
+        assertEquals(PlaybackAudioInfo(), state.playbackAudio)
     }
 
     @Test fun pausedFramesSurviveSixHostChangesAndCloseSavesPosition() {

@@ -1,0 +1,113 @@
+package com.yingqiao.bridge
+
+import com.yingqiao.bridge.data.download.DownloadEntry
+import com.yingqiao.bridge.data.download.DownloadStatus
+import com.yingqiao.bridge.data.download.OfflineMedia
+import com.yingqiao.bridge.data.remote.FntvApi
+import com.yingqiao.bridge.domain.model.AudioTrack
+import com.yingqiao.bridge.ui.common.audioSummary
+import com.yingqiao.bridge.ui.common.channelCountLabel
+import com.yingqiao.bridge.ui.common.receivedAudioLabel
+import com.yingqiao.bridge.ui.common.sourceAudioLabel
+import com.yingqiao.bridge.ui.player.PlayerUiState
+import com.yingqiao.bridge.ui.player.selectedSourceAudioLabel
+import com.yingqiao.bridge.ui.player.stereo2d3d.PlaybackAudioInfo
+import com.yingqiao.bridge.ui.player.stereo2d3d.PlaybackAudioMonitor
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class PlaybackAudioInfoTest {
+    private val original = AudioTrack("a", "", "eng", "eac3", 6, true, "cut", 48000, "5.1(side)")
+    private val dub = AudioTrack("b", "", "zh", "aac", 2, false, "cut", 44100, "stereo")
+    private val tracks = listOf(original, dub)
+    private val entry = DownloadEntry("copy", "movie", 0, "电影", "film.mkv", 20L, 20L,
+        DownloadStatus.DONE, 0L, sourceId = "cut")
+
+    private fun plan(metadata: String) = OfflineMedia.localPlan(
+        entry.copy(metadata = metadata), "file:///movie", dub.guid, null, false,
+    )
+
+    @Test fun summaryRequiresASingleUnambiguousDefault() {
+        assertEquals("", audioSummary(emptyList()))
+        assertEquals("英语 5.1", audioSummary(listOf(original)))
+        assertEquals("2 条音轨 · 原片默认英语 5.1", audioSummary(tracks))
+        assertEquals("2 条音轨", audioSummary(tracks.map { it.copy(isDefault = false) }))
+        assertEquals("2 条音轨", audioSummary(tracks.map { it.copy(isDefault = true) }))
+        assertEquals("中文 双声道", audioSummary(listOf(dub)))
+    }
+
+    @Test fun unknownAndInconsistentLayoutsDoNotInventSurround() {
+        assertEquals("英语 · E-AC-3 · 6 声道", original.copy(layout = "").sourceAudioLabel())
+        assertEquals("英语 · E-AC-3 · 6 声道", original.copy(layout = "7.1").sourceAudioLabel())
+        assertEquals("8 声道", channelCountLabel(8))
+        assertEquals("6 声道", receivedAudioLabel("", 6))
+        assertEquals("", receivedAudioLabel("", -1))
+        assertEquals("", channelCountLabel(0))
+    }
+
+    @Test fun newCachePreservesSelectedFileMetadataAndLegacyCacheKeepsOnlyKnownFields() {
+        val streams = FntvApi.StreamList(audioStreams = tracks + original.copy(mediaGuid = "other"))
+        val saved = plan(OfflineMedia.snapshot(streams, "cut"))
+        assertEquals(tracks, saved.audioTracks)
+        assertEquals(dub.guid, saved.selectedAudioGuid)
+        val legacy = plan("""{"audio":[{"id":"a","lang":"eng","codec":"eac3","channels":6}],"subs":[]}""")
+        assertEquals("英语 · E-AC-3 · 6 声道", legacy.audioTracks.single().sourceAudioLabel())
+        assertEquals(0, legacy.audioTracks.single().sampleRate)
+    }
+
+    @Test fun sourceFollowsSelectedIdNotDefaultOrDecoderMenuAndDoesNotLeakAcrossFiles() {
+        val saved = plan(OfflineMedia.snapshot(FntvApi.StreamList(audioStreams = tracks), "cut"))
+        val state = PlayerUiState(plan = saved, selectedAudioGuid = saved.selectedAudioGuid,
+            audioTracks = listOf(dub.copy(channels = 1, codecName = "opus")))
+        assertEquals("中文 · AAC · 双声道", state.selectedSourceAudioLabel())
+        assertEquals("英语 · E-AC-3 · 5.1", state.copy(selectedAudioGuid = "a").selectedSourceAudioLabel())
+        assertEquals("", state.copy(selectedAudioGuid = "missing").selectedSourceAudioLabel())
+        val other = saved.copy(playInfo = saved.playInfo.copy(mediaGuid = "other"))
+        assertEquals("", state.copy(plan = other).selectedSourceAudioLabel())
+    }
+
+    @Test fun transcodeDoesNotPrepopulateReceivedOrOutputAndBackendChangeClearsBoth() {
+        val saved = plan(OfflineMedia.snapshot(FntvApi.StreamList(audioStreams = tracks), "cut"))
+        val online = saved.copy(isTranscoding = true, target = saved.target.copy(url = "https://example.org/movie.m3u8"))
+        var state = PlayerUiState(plan = online, selectedAudioGuid = "a")
+        val monitor = PlaybackAudioMonitor { state = state.copy(playbackAudio = it) }
+        assertEquals(PlaybackAudioInfo(), state.playbackAudio)
+        monitor.input("AAC", 2)
+        assertEquals("英语 · E-AC-3 · 5.1", state.selectedSourceAudioLabel())
+        assertEquals("AAC · 双声道", receivedAudioLabel(state.playbackAudio.receivedCodec, state.playbackAudio.receivedChannels))
+        assertEquals(0, state.playbackAudio.outputChannels)
+        monitor.outputInitialized(true, 0x0c)
+        assertEquals("双声道", channelCountLabel(state.playbackAudio.outputChannels))
+        assertEquals(state.playbackAudio, state.withCinemaMode(true).playbackAudio)
+        assertEquals(PlaybackAudioInfo(), state.clearDecoderInfo().playbackAudio)
+    }
+
+    @Test fun liveSwitchCanReuseOutputOrReplaceItBeforeAsyncRelease() {
+        var info = PlaybackAudioInfo()
+        val monitor = PlaybackAudioMonitor { info = it }
+        monitor.input("DTS", 6)
+        monitor.outputInitialized(true, 0x0c)
+        assertEquals(PlaybackAudioInfo("DTS", 6, 2), info)
+        monitor.input("AAC", 2)
+        assertEquals(PlaybackAudioInfo("AAC", 2, 2), info)
+        monitor.input("Opus", 1)
+        monitor.outputInitialized(true, 0x04)
+        monitor.outputReleased()
+        assertEquals(PlaybackAudioInfo("Opus", 1, 1), info)
+        monitor.outputReleased()
+        assertEquals(PlaybackAudioInfo("Opus", 1, 0), info)
+        monitor.disabled()
+        assertEquals(PlaybackAudioInfo(), info)
+    }
+
+    @Test fun compressedOrUnspecifiedOutputCannotConfirmChannels() {
+        var info = PlaybackAudioInfo()
+        val monitor = PlaybackAudioMonitor { info = it }
+        monitor.input("DTS", -1)
+        monitor.outputInitialized(false, 0xfc)
+        assertEquals(PlaybackAudioInfo("DTS", 0, 0), info)
+        monitor.outputReleased()
+        monitor.outputInitialized(true, 1)
+        assertEquals(0, info.outputChannels)
+    }
+}
