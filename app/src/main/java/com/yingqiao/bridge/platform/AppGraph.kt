@@ -69,7 +69,6 @@ object AppGraph {
             debugBuild = (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
             mediaRepository = MediaRepositoryImpl(authRepository, debugBuild)
             playbackProxy = LocalPlaybackProxy(http)
-            playerController = PlayerController(context.applicationContext, mediaRepository, configStore, playbackProxy)
             downloadStore = com.yingqiao.bridge.data.download.DownloadStore(context.applicationContext)
             if (debugBuild) {
                 android.util.Log.i(
@@ -87,6 +86,7 @@ object AppGraph {
             cachedProgress = com.yingqiao.bridge.data.progress.CachedProgress(
                 appContext.noBackupFilesDir.resolve("playback-progress"), downloadManager,
             )
+            playerController = PlayerController(appContext, mediaRepository, configStore, playbackProxy, cachedProgress)
             authRepository.routes.watch(appContext, downloadManager.traffic::networkChanged)
             initialized = true
         }

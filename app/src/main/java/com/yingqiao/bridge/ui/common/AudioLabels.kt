@@ -11,7 +11,7 @@ internal fun languageName(code: String): String = when (code.trim().lowercase().
     "de", "deu", "ger" -> "德语"
     "fr", "fra", "fre" -> "法语"
     "es", "spa" -> "西班牙语"
-    "und", "mul", "zxx", "unknown", "" -> ""
+    "und", "mul", "zxx", "unknown", "n/a", "null", "" -> ""
     else -> code.trim()
 }
 
@@ -25,7 +25,7 @@ internal fun channelCountLabel(count: Int): String = when {
 // The layout is explicit file metadata. A channel count alone never implies 5.1 or 7.1.
 private val numericLayout = Regex("""(\d\.\d(?:\.\d)?)(?:\([^()]+\))?""")
 
-private fun AudioTrack.sourceChannels(): String {
+private fun AudioTrack.sourceChannels(expanded: Boolean = false): String {
     val value = layout.trim().lowercase()
     val name = numericLayout.matchEntire(value)?.groupValues?.get(1)
     val expected = when (value) {
@@ -34,11 +34,11 @@ private fun AudioTrack.sourceChannels(): String {
         else -> name?.filter(Char::isDigit)?.sumOf { it.digitToInt() } ?: 0
     }
     if (expected == 0 || channels > 0 && channels != expected) return channelCountLabel(channels)
-    return name ?: channelCountLabel(expected)
+    return if (expanded && name != null) value else name ?: channelCountLabel(expected)
 }
 
 private fun codecLabel(codec: String): String = when (val label = codec.trim().uppercase()) {
-    "UNKNOWN", "N/A", "NULL" -> ""
+    "UNKNOWN", "X-UNKNOWN", "AUDIO/X-UNKNOWN", "N/A", "NULL" -> ""
     "EAC3", "EC-3" -> "E-AC-3"
     "AC3" -> "AC-3"
     "TRUEHD" -> "TrueHD"
@@ -61,6 +61,16 @@ internal fun audioSummary(tracks: List<AudioTrack>): String {
 internal fun AudioTrack.sourceAudioLabel(): String =
     listOf(languageName(language), codecLabel(codecName), sourceChannels())
         .filter { it.isNotBlank() }.joinToString(" · ")
+
+internal fun AudioTrack.sourceAudioDetails(): String {
+    // The stream API repeats the raw language code in title when no title is available.
+    val name = title.trim().takeUnless { it.equals(language.trim(), ignoreCase = true) ||
+        languageName(it).isBlank() }
+    return listOfNotNull(
+        languageName(language), name, codecLabel(codecName), sourceChannels(expanded = true),
+        if (sampleRate > 0) "$sampleRate Hz" else null, if (isDefault) "默认" else null,
+    ).filter { it.isNotBlank() }.distinct().joinToString(" · ").ifBlank { "暂未获取" }
+}
 
 internal fun receivedAudioLabel(codec: String, channels: Int): String =
     listOf(codecLabel(codec), channelCountLabel(channels)).filter { it.isNotBlank() }.joinToString(" · ")

@@ -42,6 +42,23 @@ class CacheAdmissionTest {
         assertNull(block(streams.copy(files = emptyList())))
     }
 
+    @Test fun aSingleFileIdentifiedByItsVideoTrackCannotBypassTheSameDecoderCheck() {
+        val unnamedId = file.copy(guid = "")
+        val inferred = streams.copy(files = listOf(unnamedId))
+        val entry = draft.copy(bytesTotal = file.size)
+        assertEquals(file, inferred.downloadFile(entry))
+        assertEquals(OfflineNotice.NO_VIDEO_PATH, block(inferred))
+        assertNull(block(inferred.copy(videoStreams = listOf(av1, avc))))
+        assertNull(block(inferred.copy(files = listOf(unnamedId.copy(fileName = "")))))
+        assertNull(block(inferred.copy(files = listOf(unnamedId.copy(size = 0)))))
+        val ambiguous = inferred.copy(videoStreams = listOf(av1, av1.copy(mediaGuid = "alt")))
+        assertNull(ambiguous.downloadFile(entry))
+        assertNull(block(ambiguous))
+        val duplicate = streams.copy(files = listOf(file, file.copy(fileName = "other.mkv")))
+        assertNull(duplicate.downloadFile(entry))
+        assertNull(block(duplicate))
+    }
+
     @Test fun ambiguousCodecsAndMetadataAndCapabilityErrorsNeverImplyABlock() {
         listOf(av1.copy(codecName = "unknown-av1"), av1.copy(codecName = "hevc"),
             av1.copy(width = 0), av1.copy(dvProfile = 8), av1.copy(guid = ""),

@@ -24,20 +24,22 @@ private fun String.originalFile() = substringAfterLast('.', "").lowercase() !in 
 internal fun MediaSourceOption.cacheable() = canPlay && mediaGuid.matches(cacheId) &&
     fileSize > 0 && fileName.ifBlank { filePath }.originalFile()
 
+/** Both compatibility checks and retrieval must agree on which file owns the tracks. */
+internal fun FntvApi.StreamList.originalFor(fileId: String): StreamFileInfo? {
+    if (!fileId.matches(cacheId)) return null
+    return files.singleOrNull { it.guid == fileId }
+        ?: files.singleOrNull()?.takeIf { it.guid.isBlank() && fileVideos.singleOrNull()?.mediaGuid == fileId }
+}
+
 /** Revalidate the selected original before fetching sidecars or media, even after a queue restart. */
 internal fun FntvApi.StreamList.downloadFile(entry: DownloadEntry): StreamFileInfo? {
-    if (!entry.sourceId.matches(cacheId) || entry.bytesTotal <= 0) return null
-    val file = files.firstOrNull { it.guid == entry.sourceId } ?: run {
-        // Only an explicit video media ID can supply the missing ID for a single file.
-        val only = files.singleOrNull()?.takeIf { it.guid.isBlank() } ?: return null
-        if (fileVideos.singleOrNull()?.mediaGuid != entry.sourceId) return null
-        val name = only.fileName.ifBlank { only.path }.substringAfterLast('/').substringAfterLast('\\')
-        if (name.isBlank() || name != entry.fileName.substringAfterLast('\\')) return null
-        only.copy(guid = entry.sourceId)
-    }
-    return file.takeIf {
-        it.canPlay && it.size == entry.bytesTotal && it.fileName.ifBlank { it.path }.originalFile()
-    }
+    val file = originalFor(entry.sourceId) ?: return null
+    val path = file.fileName.ifBlank { file.path }
+    if (entry.bytesTotal <= 0 || file.size != entry.bytesTotal || !file.canPlay || !path.originalFile()) return null
+    if (file.guid.isNotBlank()) return file
+    val name = path.substringAfterLast('/').substringAfterLast('\\')
+    if (name.isBlank() || name != entry.fileName.substringAfterLast('\\')) return null
+    return file.copy(guid = entry.sourceId)
 }
 
 internal fun MediaItem.episodeItem(season: Season?, episode: Episode): MediaItem? {

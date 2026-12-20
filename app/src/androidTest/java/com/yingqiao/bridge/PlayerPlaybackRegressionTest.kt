@@ -28,13 +28,17 @@ import okhttp3.Request
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class PlayerPlaybackRegressionTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val context = instrumentation.targetContext.applicationContext
+    @get:Rule val files = TemporaryFolder(context.cacheDir)
+    private var cached: CachedPlaybackFixture? = null
     private val prefs = PlaybackTestPreferences(context)
     private val demo = LocalDemo(fromLibrary = AppGraph.currentAccount() != null)
     private val media = PlaybackTestMedia(context, demo)
@@ -63,7 +67,9 @@ class PlayerPlaybackRegressionTest {
 
     @After fun tearDown() {
         try {
+            cached?.connected = false
             if (::controller.isInitialized) main { controller.stop() }
+            cached?.saved()
         } finally {
             outputs.forEach { it.setOnImageAvailableListener(null, null) }
             drain.quitSafely()
@@ -121,6 +127,82 @@ class PlayerPlaybackRegressionTest {
         Thread.sleep(700) // Span multiple 200 ms progress polls.
         assertEquals(PlayerPhase.PAUSED, state.phase)
         assertEquals(before, position)
+    }
+
+    private fun openCachedMovie(): CachedPlaybackFixture {
+        val local = CachedPlaybackFixture(context, files.root) { state.plan?.itemGuid }
+        cached = local
+        val config = ConfigStore(prefs).apply { setPlayerVolume(0f) }
+        main {
+            controller = PlayerController(context, media, config, proxy, local.progress, local::plan, local::subtitle)
+            controller.attachWindow()
+            // A stale detail-page position must not override the matching remote mark.
+            controller.play("film", sourceMediaGuid = "cut", startPositionSec = 20)
+        }
+        await("cached playback from the remote position") {
+            state.plan?.itemGuid == local.offlineId && state.playing && position in 60_000L..66_000L &&
+                state.subtitleText == "本地字幕" && state.playbackAudio.receivedChannels == 2
+        }
+        bind()
+        local.connected = false
+        main { controller.pause(report = true) }
+        main { controller.seekTo(91_000) }
+        val mark = checkNotNull(local.saved())
+        assertTrue(mark.pending)
+        assertEquals(91, mark.local)
+        assertEquals(60, mark.base)
+        return local
+    }
+
+    @Test fun reconnectAfterPausedSeekKeepsLocalPictureTrackAndSubtitle() {
+        val local = openCachedMovie()
+        val engine = checkNotNull(controller.stereoEngine)
+        val mono = state.audioTracks.single { it.channels == 1 }
+        main { controller.selectAudio(mono) }
+        await("local audio changed") { state.selectedAudioGuid == mono.guid && state.playbackAudio.receivedChannels == 1 }
+        local.reconnect()
+        local.reconnect()
+        assertStaysPaused()
+        assertEquals(91_000L, position)
+        assertSame(engine, controller.stereoEngine)
+        assertEquals(mono.guid, state.selectedAudioGuid)
+        assertEquals("本地字幕", state.subtitleText)
+        assertNull(controller.resumePrompt.value)
+        assertEquals(listOf(91), local.writes.toList())
+        assertFalse(checkNotNull(local.saved()).pending)
+        assertTrue(media.reports.isEmpty())
+    }
+
+    @Test fun conflictWaitsUntilNextOpenAndSurvivesCancelBeforeChoosingEarlierPosition() {
+        val local = openCachedMovie()
+        local.phone = 75
+        local.reconnect()
+        assertStaysPaused()
+        assertNull(controller.resumePrompt.value)
+        main { controller.stop() }
+        fun reopen(item: String) {
+            main {
+                controller.attachWindow()
+                controller.play(item, sourceMediaGuid = "cut")
+            }
+            await("choice before decoding") { controller.resumePrompt.value != null }
+            val pair = checkNotNull(controller.resumePrompt.value)
+            assertEquals(91, pair.mark.local)
+            assertEquals(75, pair.remote)
+            assertNull(state.plan)
+            assertNull(controller.stereoEngine)
+        }
+        reopen(local.offlineId)
+        main { controller.stop() }
+        await("choice dismissed") { controller.resumePrompt.value == null }
+        assertTrue(checkNotNull(local.saved()).pending)
+        reopen("film")
+        main { controller.chooseResume(checkNotNull(controller.resumePrompt.value), useLocal = false) }
+        await("earlier position") { state.playing && position in 75_000L..79_000L }
+        assertEquals(75, local.saved()?.base)
+        assertFalse(checkNotNull(local.saved()).pending)
+        assertTrue(local.writes.isEmpty())
+        assertTrue(media.reports.isEmpty())
     }
 
     @Test fun audioDetailsFollowLiveSelectionAndClearWhenStopped() {

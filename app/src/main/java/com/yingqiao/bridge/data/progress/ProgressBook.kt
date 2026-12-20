@@ -26,6 +26,8 @@ internal data class Bookmark(
     val base: Int? = null,
     val pending: Boolean = false,
     val completed: Boolean = false,
+    // The NAS accepted a write. A subsequent read must still confirm it, even after restart.
+    val awaitingReadback: Int? = null,
 ) {
     val local get() = if (completed) 0 else seconds
 
@@ -58,7 +60,8 @@ internal class ProgressBook(private val directory: File) {
                 val key = ProgressKey(file.nameWithoutExtension, data.getString("item"), data.getString("file"))
                 val mark = Bookmark(key, data.getInt("position"), data.getInt("duration"),
                     if (data.isNull("base")) null else data.getInt("base"),
-                    data.getBoolean("pending"), data.getBoolean("completed"))
+                    data.getBoolean("pending"), data.getBoolean("completed"),
+                    data.optInt("awaitingReadback", -1).takeIf { it >= 0 })
                 if (mark.seconds >= 0 && mark.duration >= 0 && (mark.base ?: 0) >= 0) entries[key.id] = mark
             }
         }
@@ -76,7 +79,8 @@ internal class ProgressBook(private val directory: File) {
         val tmp = File(directory, key.id + ".tmp")
         tmp.writeText(JSONObject().put("item", key.item).put("file", key.file)
             .put("position", mark.seconds).put("duration", mark.duration).put("base", mark.base)
-            .put("pending", mark.pending).put("completed", mark.completed).toString())
+            .put("pending", mark.pending).put("completed", mark.completed)
+            .put("awaitingReadback", mark.awaitingReadback).toString())
         if (!tmp.renameTo(File(directory, key.id + ".json"))) throw java.io.IOException("无法保存观看进度")
         entries[key.id] = mark
         publish()

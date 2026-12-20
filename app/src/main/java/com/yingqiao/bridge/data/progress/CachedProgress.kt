@@ -52,8 +52,9 @@ internal class CachedProgress(
             if (!service.active(record.key)) break
             // A paused player still owns its original baseline. Do not silently
             // rebase it on a second device's seek until the viewer leaves it.
-            if (!record.pending && playing() == OfflineMedia.PREFIX + record.key.id) continue
-            sync.reconcile(record, service)
+            val activeId = OfflineMedia.PREFIX + record.key.id
+            if (!record.pending && playing() == activeId) continue
+            sync.reconcile(record, service, canPull = { playing() != activeId })
         }
     }
 
@@ -70,6 +71,8 @@ internal class CachedProgress(
         if (book.get(mark.key) == mark) sync.reconcile(mark, remote())
     }
 
+    fun saveFallback(id: String, seconds: Int) = downloads.savePosition(id, seconds)
+
     /** Also matches a deleted copy with a pending position when opening its online detail. */
     fun target(item: String, file: String): ResumeTarget? {
         val owner = account() ?: return null
@@ -83,12 +86,14 @@ internal class CachedProgress(
         if (entry != null && (explicit || OfflineMedia.ready(entry, downloads))) {
             return ResumeTarget(mark(entry), entry.id)
         }
-        if (explicit || available.isNotEmpty()) return null
-        val deleted = book.list().singleOrNull {
+        if (explicit || available.size > 1) return null
+        // A missing or damaged copy still has the same unsent history as a deleted one.
+        val pending = book.list().singleOrNull {
             it.pending && it.base != null && it.key.item == item &&
-                (file.isBlank() || it.key.file == file) && it.key.belongsTo(owner)
+                (file.isBlank() || it.key.file == file) && (entry == null || it.key.id == entry.id) &&
+                it.key.belongsTo(owner)
         } ?: return null
-        return ResumeTarget(deleted, null)
+        return ResumeTarget(pending, null)
     }
 
     suspend fun resume(target: ResumeTarget, choose: suspend (ResumeConflict) -> Boolean): Int {
@@ -101,7 +106,7 @@ internal class CachedProgress(
         while (true) {
             val conflict = result.conflict
             if (conflict == null) {
-                if (target.cacheId == null && book.get(target.mark.key)?.pending == true) {
+                if (target.cacheId == null && (!result.verified || book.get(target.mark.key)?.pending == true)) {
                     // Protect a deleted copy's unsynced history from the normal online reporter.
                     error("暂时无法核对这份文件的续播位置，已保留观看进度，请稍后重试")
                 }

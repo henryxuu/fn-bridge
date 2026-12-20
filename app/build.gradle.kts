@@ -12,7 +12,7 @@ android {
         applicationId = "com.yingqiao.bridge"
         minSdk = 35
         targetSdk = 35
-        versionCode = 31
+        versionCode = 32
         versionName = "1.0.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

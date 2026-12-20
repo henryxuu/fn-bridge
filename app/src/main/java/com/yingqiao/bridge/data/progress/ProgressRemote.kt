@@ -13,18 +13,24 @@ internal data class RemotePoint(
     val subtitle: String,
 ) {
     companion object {
+        private fun JSONObject.id(name: String) = optString(name).takeUnless {
+            isNull(name) || it.equals("null", ignoreCase = true)
+        }.orEmpty()
+
         /** Missing or malformed timestamps are not evidence of a restart. */
         fun parse(json: JSONObject, key: ProgressKey): RemotePoint? {
-            if (key.item.isBlank() || key.file.isBlank() || json.optString("guid") != key.item ||
-                json.optString("media_guid") != key.file) return null
+            if (key.item.isBlank() || key.file.isBlank() || json.id("guid") != key.item ||
+                json.id("media_guid") != key.file) return null
             val item = json.optJSONObject("item")
-            val itemId = item?.optString("guid").orEmpty()
-            if (itemId.isNotBlank() && itemId != key.item) return null
+            if (listOf(json.id("item_guid"), item?.id("guid").orEmpty())
+                    .any { it.isNotBlank() && it != key.item }) return null
             val position = json.opt("ts")?.toString()?.toIntOrNull()?.takeIf { it >= 0 } ?: return null
-            val duration = item?.optInt("duration")?.takeIf { it > 0 } ?: json.optInt("duration").coerceAtLeast(0)
+            // JSONObject.optInt silently wraps large numbers into valid-looking durations.
+            val duration = item?.opt("duration")?.toString()?.toIntOrNull()?.takeIf { it > 0 }
+                ?: json.opt("duration")?.toString()?.toIntOrNull()?.takeIf { it > 0 } ?: 0
             if (duration > 0 && position > duration) return null
             return RemotePoint(if (duration > 0 && position == duration) 0 else position, duration,
-                json.optString("video_guid"), json.optString("audio_guid"), json.optString("subtitle_guid"))
+                json.id("video_guid"), json.id("audio_guid"), json.id("subtitle_guid"))
         }
     }
 }

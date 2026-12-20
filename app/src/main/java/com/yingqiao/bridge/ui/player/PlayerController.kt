@@ -19,6 +19,7 @@ import com.yingqiao.bridge.data.repository.PlaybackPlan
 import com.yingqiao.bridge.data.repository.LocalDemo
 import com.yingqiao.bridge.data.download.OfflineMedia
 import com.yingqiao.bridge.data.progress.ResumeConflict
+import com.yingqiao.bridge.data.progress.CachedProgress
 import kotlinx.coroutines.CompletableDeferred
 import com.yingqiao.bridge.data.download.OFFLINE_UNAVAILABLE
 import com.yingqiao.bridge.data.download.OfflineOpenException
@@ -173,11 +174,14 @@ data class PlayerUiState(
  * [Stereo2D3DPlaybackEngine] handles flat and native stereo video, and renders
  * VR180/VR360 directly to a surface. MV-HEVC uses [CypressMediaPlayer].
  */
-class PlayerController(
+class PlayerController internal constructor(
     context: Context,
     private val repository: MediaRepository,
     private val configStore: ConfigStore,
     private val proxy: LocalPlaybackProxy,
+    private val cachedProgress: CachedProgress? = null,
+    private val openDownload: (String, String?, String?, Boolean) -> PlaybackPlan = OfflineMedia::plan,
+    private val localSubtitle: (String, String) -> String? = OfflineMedia::readSubtitle,
 ) {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -203,7 +207,6 @@ class PlayerController(
         }
     }
 
-    private val localProgressWriter get() = AppGraph.cachedProgress.writer
     private val reports = OnlinePlaybackReports(scope, SystemClock::elapsedRealtime) { AppGraph.posters?.namespace }
     private var playbackOwner: String? = null
     private var lastOnlineReport: Job? = null
@@ -486,12 +489,12 @@ class PlayerController(
             try {
                 // A queued stop/seek must reach disk before a rapid return to this title.
                 val resume = if (!replacing && sample == null && !previewingOffline &&
-                    !bypassCache && !forceCompatibleTranscode && AppGraph.isInitialized()) {
-                    withContext(localProgressWriter) { AppGraph.cachedProgress.target(itemGuid, requestedMediaGuid) }
+                    !bypassCache && !forceCompatibleTranscode && cachedProgress != null) {
+                    withContext(cachedProgress.writer) { cachedProgress.target(itemGuid, requestedMediaGuid) }
                 } else null
                 if (resume?.cacheId != null) actualItem = OfflineMedia.PREFIX + resume.cacheId
                 val requestedSec = if (resume == null) initialSec else {
-                    val position = AppGraph.cachedProgress.resume(resume, ::askResume)
+                    val position = checkNotNull(cachedProgress).resume(resume, ::askResume)
                     check(playbackOwner == AppGraph.posters?.namespace) { "登录已变化，请重新打开影片" }
                     if (position > 0) allowOpeningSkip = false
                     position
@@ -505,7 +508,7 @@ class PlayerController(
                     } else if (actualItem.startsWith(OfflineMedia.PREFIX)) {
                         openingCache = true
                         failedCachePosition = requestedSec
-                        OfflineMedia.plan(actualItem, audioGuid, subtitleGuid, autoSubtitle)
+                        openDownload(actualItem, audioGuid, subtitleGuid, autoSubtitle)
                     } else repository.resolvePlayback(
                         itemGuid = itemGuid,
                         sourceIndex = sourceIndex,
@@ -771,6 +774,10 @@ class PlayerController(
         // ungenerated pre-seek segments never hang NAS sockets for 12-30s.
         cancelSubtitleSegmentFetches()
         updateSubtitle(target)
+        // A paused player has no periodic progress report. Reconnect must see the
+        // new position even when the user never presses play again.
+        if (_state.value.phase == PlayerPhase.PAUSED && _state.value.plan?.isOffline == true &&
+            _state.value.plan?.demo == null) reportProgress(force = true)
     }
 
     fun seekBy(deltaMs: Long) {
@@ -2027,7 +2034,7 @@ class PlayerController(
                     plan.demo != null -> runCatching {
                         appContext.assets.open(LocalDemo.SUBTITLES).bufferedReader().use { it.readText() }
                     }.getOrNull()
-                    plan.isOffline && track?.isExternal == true -> OfflineMedia.readSubtitle(plan.itemGuid, effectiveGuid)
+                    plan.isOffline && track?.isExternal == true -> localSubtitle(plan.itemGuid, effectiveGuid)
                     plan.isOffline -> null
                     else -> runCatching { repository.downloadSubtitle(effectiveGuid) }.getOrNull()
                 }
@@ -2251,20 +2258,21 @@ class PlayerController(
         }
         if (plan.isOffline) {
             if (previewingOffline) return
+            val cache = cachedProgress ?: return
             if (prepared && (ended || positionSec != lastReportedSec)) {
                 lastReportedSec = positionSec
                 lastReportAt = System.currentTimeMillis()
                 val id = plan.itemGuid.removePrefix(OfflineMedia.PREFIX)
-                scope.launch(localProgressWriter) {
+                scope.launch(cache.writer) {
                     val pending = try {
-                        AppGraph.cachedProgress.remember(id, positionSec, durationSec, ended)
+                        cache.remember(id, positionSec, durationSec, ended)
                     } catch (_: java.io.IOException) {
                         // If internal storage fills up, still preserve the cache's own position.
-                        runCatching { AppGraph.downloadManager.savePosition(id, if (ended) 0 else positionSec) }
+                        runCatching { cache.saveFallback(id, if (ended) 0 else positionSec) }
                         null
                     }
                     if (pending != null) scope.launch(Dispatchers.IO) {
-                        AppGraph.cachedProgress.upload(pending)
+                        cache.upload(pending)
                     }
                 }
             }

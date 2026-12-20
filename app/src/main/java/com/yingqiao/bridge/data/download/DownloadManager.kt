@@ -379,10 +379,7 @@ class DownloadManager(
             if (!connected()) return SubtitleRepair.OFFLINE
             val streams = list()
             if (streams.downloadFile(current) == null) return SubtitleRepair.UNAVAILABLE
-            val candidates = streams.subtitleStreams.filter { it.guid in missing }
-                .groupBy { it.guid }.values.mapNotNull { it.singleOrNull() }
-                .filter { it.mediaGuid == current.sourceId || (it.mediaGuid.isBlank() && streams.singleFile) }
-                .downloadableText()
+            val candidates = streams.selectedSidecars(current, missing)
             for (track in candidates) {
                 currentCoroutineContext().ensureActive()
                 if (!connected()) return SubtitleRepair.OFFLINE

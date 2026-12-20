@@ -68,6 +68,7 @@ class SubtitleRepairTest {
         val versions = listing.copy(files = listing.files + other)
         var calls = 0
         listOf(versions.copy(files = listOf(other)), versions.copy(files = listOf(other.copy(guid = "file", size = 9))),
+            versions.copy(files = listing.files + other.copy(guid = "file")),
             versions.copy(subtitleStreams = listOf(en)),
             versions.copy(subtitleStreams = listOf(zh.copy(mediaGuid = ""))),
             versions.copy(subtitleStreams = listOf(zh.copy(mediaGuid = "other"))),
@@ -82,6 +83,47 @@ class SubtitleRepairTest {
         assertEquals(0, calls)
         assertEquals(saved, store.find(saved.id))
         assertEquals(text + "English", store.sidecars.read(saved, "en"))
+    }
+
+    @Test fun firstDownloadAlsoRejectsAnIdSharedByDifferentCutsBeforeFetchingText() = runBlocking {
+        val store = DownloadStore(tmp.newFolder())
+        val queued = saved.copy(status = DownloadStatus.QUEUED, metadata = "")
+        val versions = listing.copy(files = listing.files + listing.files.single().copy(guid = "other"),
+            subtitleStreams = listing.subtitleStreams + zh.copy(mediaGuid = "other"))
+        val fetched = mutableListOf<String>()
+        val savedTracks = store.sidecars.save(queued, versions.selectedSidecars(queued)) {
+            fetched.add(it)
+            text
+        }
+        assertEquals(listOf("en"), fetched)
+        assertEquals(listOf(en), savedTracks)
+        assertFalse(store.sidecars.exists(queued, "zh"))
+        assertEquals(listOf(zh), listing.selectedSidecars(saved, listOf("zh", "unselected")))
+    }
+
+    @Test fun aNewExternalIdCannotClaimAnExistingEmbeddedTrack() = runBlocking {
+        val store = DownloadStore(tmp.newFolder())
+        val manager = prepare(store)
+        val old = listing.copy(subtitleStreams = listOf(en, zh.copy(isExternal = false)))
+        val snapshot = saved.copy(metadata = OfflineMedia.snapshot(old, "file", listOf(en)))
+        store.upsert(snapshot)
+        assertEquals(SubtitleRepair.UNAVAILABLE, manager.repairSubtitles(snapshot, { true }, { listing }) {
+            error("embedded track collision must not trigger a request")
+        })
+        assertEquals(snapshot, store.find(saved.id))
+        assertFalse(store.sidecars.exists(saved, "zh"))
+        assertEquals(text + "English", store.sidecars.read(saved, "en"))
+    }
+
+    @Test fun subtitleRequestsRequireTheAuthenticatedOwnerAndMatchingApiSession() {
+        val owner = AccountConfig("me", "nas", "session", serverGuid = "server", profileGuid = "profile")
+        assertTrue(saved.canRepairFrom(owner, "session"))
+        assertFalse(saved.canRepairFrom(owner, "new"))
+        assertFalse(saved.canRepairFrom(owner.copy(token = ""), ""))
+        assertFalse(saved.canRepairFrom(owner.copy(serverGuid = ""), "session"))
+        assertFalse(saved.canRepairFrom(owner.copy(profileGuid = ""), "session"))
+        assertFalse(saved.canRepairFrom(owner.copy(cacheServer = "other"), "session"))
+        assertFalse(saved.canRepairFrom(owner.copy(cacheUser = "other"), "session"))
     }
 
     @Test fun offlineDoesNotRequestAndSessionSwitchDuringRetryCannotWrite() = runBlocking {

@@ -32,8 +32,9 @@ internal object OfflineCompatibility {
     fun confirmedBlock(
         streams: FntvApi.StreamList, fileId: String, decoders: OfflineDecoders = LocalDecoders,
     ): OfflineNotice? {
-        val file = streams.files.singleOrNull { fileId.isNotBlank() && it.guid == fileId } ?: return null
+        val file = streams.originalFor(fileId) ?: return null
         val name = file.fileName.ifBlank { file.path }
+        if (file.guid.isBlank() && (name.isBlank() || file.size <= 0)) return null
         // A track with no owner in a multi-file listing might be a usable alternative.
         fun possible(id: String) = id.isBlank() || id == fileId
         fun identified(id: String) = id == fileId || (id.isBlank() && streams.singleFile)

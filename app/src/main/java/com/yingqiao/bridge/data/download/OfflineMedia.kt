@@ -64,12 +64,13 @@ internal object OfflineMedia {
 
     suspend fun repairSubtitles(entry: DownloadEntry): SubtitleRepair {
         val auth = AppGraph.authRepository
-        if (!owned(entry)) return SubtitleRepair.UNAVAILABLE
+        val owner = auth.currentAccount() ?: return SubtitleRepair.OFFLINE
         val api = auth.currentApi() ?: return SubtitleRepair.OFFLINE
+        if (!entry.canRepairFrom(owner, api.currentToken)) return SubtitleRepair.UNAVAILABLE
         return AppGraph.downloadManager.repairSubtitles(
             expected = entry,
-            connected = { !AppGraph.configStore.offlineMode && api === auth.currentApi() &&
-                owned(entry) && AppGraph.canConnect() },
+            connected = { !AppGraph.configStore.offlineMode && !AppGraph.offline.value &&
+                api === auth.currentApi() && owner === auth.currentAccount() && AppGraph.canConnect() },
             list = { api.getStreamList(entry.mediaGuid, forDownload = true) },
             fetch = { id -> api.downloadSubtitle(id, MAX_SUBTITLE_BYTES) },
         )
@@ -96,9 +97,7 @@ internal object OfflineMedia {
         val file = streams.downloadFile(entry) ?: error("所选片源已变化或无读取权限")
         // The listing can change while queued, including recovery of older pending downloads.
         if (OfflineCompatibility.confirmedBlock(streams, entry.sourceId) != null) throw IncompatibleOriginal()
-        val candidates = streams.subtitleStreams.filter {
-            it.mediaGuid == entry.sourceId || (it.mediaGuid.isBlank() && streams.singleFile)
-        }
+        val candidates = streams.selectedSidecars(entry)
         val extras = AppGraph.downloadStore.sidecars.save(entry, candidates) { id ->
             if (owned(entry) && api === AppGraph.authRepository.currentApi() && !AppGraph.configStore.offlineMode)
                 api.downloadSubtitle(id, MAX_SUBTITLE_BYTES) else null

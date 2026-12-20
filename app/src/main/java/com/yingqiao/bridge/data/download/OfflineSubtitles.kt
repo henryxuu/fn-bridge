@@ -1,5 +1,7 @@
 package com.yingqiao.bridge.data.download
 
+import com.yingqiao.bridge.data.remote.FntvApi
+import com.yingqiao.bridge.domain.model.AccountConfig
 import com.yingqiao.bridge.domain.model.SubtitleTrack
 import com.yingqiao.bridge.domain.usecase.SubtitleParser
 import java.io.File
@@ -34,6 +36,30 @@ internal enum class SubtitleRepair(val message: String) {
     BUSY("正在补下字幕…"),
 }
 
+/** A locally restored profile alone does not authenticate a server or an account. */
+internal fun DownloadEntry.canRepairFrom(owner: AccountConfig, token: String): Boolean =
+    owner.serverGuid.isNotBlank() && owner.profileGuid.isNotBlank() &&
+        token.isNotBlank() && owner.token == token && belongsTo(owner.cacheServer, owner.cacheUser)
+
+private fun DownloadEntry.indexedSubtitles(external: Boolean): Set<String>? {
+    val rows = runCatching { JSONObject(metadata).getJSONArray("subs") }.getOrNull() ?: return null
+    return (0 until rows.length()).mapNotNull {
+        rows.optJSONObject(it)?.takeIf { row -> row.optBoolean("external") == external }?.optString("id")
+    }.toSet()
+}
+
+/** The subtitle endpoint takes only a track ID. Check uniqueness across all cuts before filtering by file. */
+internal fun FntvApi.StreamList.selectedSidecars(
+    entry: DownloadEntry, requested: List<String> = entry.sidecarIds,
+): List<SubtitleTrack> {
+    val embedded = if (entry.status == DownloadStatus.DONE) entry.indexedSubtitles(external = false) ?: return emptyList()
+        else emptySet()
+    return subtitleStreams.filter { it.guid in requested && it.guid in entry.sidecarIds && it.guid !in embedded }
+        .groupBy { it.guid }.values.mapNotNull { it.singleOrNull() }
+        .filter { it.mediaGuid == entry.sourceId || (it.mediaGuid.isBlank() && singleFile) }
+        .downloadableText()
+}
+
 /** Only append the repaired external track. Keep the original audio, video and embedded tracks. */
 internal fun DownloadEntry.withSidecar(track: SubtitleTrack): DownloadEntry {
     val info = JSONObject(metadata)
@@ -55,10 +81,7 @@ internal class OfflineSubtitles(private val root: File) {
 
     fun missing(e: DownloadEntry): List<String> {
         if (e.status != DownloadStatus.DONE || e.sidecarIds.isEmpty()) return emptyList()
-        val rows = runCatching { JSONObject(e.metadata).getJSONArray("subs") }.getOrNull() ?: return emptyList()
-        val indexed = (0 until rows.length()).mapNotNull {
-            rows.optJSONObject(it)?.takeIf { row -> row.optBoolean("external") }?.optString("id")
-        }.toSet()
+        val indexed = e.indexedSubtitles(external = true) ?: return emptyList()
         return e.sidecarIds.filter { it !in indexed || !exists(e, it) }
     }
 

@@ -8,11 +8,13 @@ import com.yingqiao.bridge.domain.model.AudioTrack
 import com.yingqiao.bridge.ui.common.audioSummary
 import com.yingqiao.bridge.ui.common.channelCountLabel
 import com.yingqiao.bridge.ui.common.receivedAudioLabel
+import com.yingqiao.bridge.ui.common.sourceAudioDetails
 import com.yingqiao.bridge.ui.common.sourceAudioLabel
 import com.yingqiao.bridge.ui.player.PlayerUiState
 import com.yingqiao.bridge.ui.player.selectedSourceAudioLabel
 import com.yingqiao.bridge.ui.player.stereo2d3d.PlaybackAudioInfo
 import com.yingqiao.bridge.ui.player.stereo2d3d.PlaybackAudioMonitor
+import com.yingqiao.bridge.ui.player.stereo2d3d.formatAudioCodecLabel
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -43,6 +45,30 @@ class PlaybackAudioInfoTest {
         assertEquals("6 声道", receivedAudioLabel("", 6))
         assertEquals("", receivedAudioLabel("", -1))
         assertEquals("", channelCountLabel(0))
+    }
+
+    @Test fun expandedFileDetailsValidateTheSameLayoutAsSummaryAndPlayback() {
+        val named = original.copy(title = "导演解说")
+        assertEquals("英语 · 导演解说 · E-AC-3 · 5.1(side) · 48000 Hz · 默认", named.sourceAudioDetails())
+        val conflicting = original.copy(title = "eng", layout = "7.1")
+        assertEquals("英语 6 声道", audioSummary(listOf(conflicting)))
+        assertEquals("英语 · E-AC-3 · 6 声道 · 48000 Hz · 默认", conflicting.sourceAudioDetails())
+        assertEquals("英语 · E-AC-3 · 6 声道", conflicting.sourceAudioLabel())
+        val empty = AudioTrack("c", "und", "und", "unknown", layout = "unknown")
+        assertEquals("暂未获取", empty.sourceAudioDetails())
+        assertEquals("1 条音轨", audioSummary(listOf(empty.copy(language = "N/A"))))
+    }
+
+    @Test fun receivedCodecDoesNotMisidentifyMpegLayersOrUseVideoAndUnknownIds() {
+        assertEquals("MP1", formatAudioCodecLabel("audio/mpeg-L1"))
+        assertEquals("MP2", formatAudioCodecLabel("audio/mpeg-L2"))
+        assertEquals("MP3", formatAudioCodecLabel("audio/mpeg"))
+        assertEquals("EAC3", formatAudioCodecLabel("audio/e-ac-3"))
+        assertEquals("", formatAudioCodecLabel("audio/x-unknown"))
+        assertEquals("", formatAudioCodecLabel(null, "avc1.64001f,mp4a.40.2"))
+        assertEquals("", formatAudioCodecLabel(null, "mp4a"))
+        assertEquals("AAC", formatAudioCodecLabel(null, "mp4a.40.2"))
+        assertEquals("6 声道", receivedAudioLabel("X-UNKNOWN", 6))
     }
 
     @Test fun newCachePreservesSelectedFileMetadataAndLegacyCacheKeepsOnlyKnownFields() {

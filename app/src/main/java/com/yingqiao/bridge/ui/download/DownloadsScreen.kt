@@ -193,6 +193,25 @@ internal fun DownloadsScreen(
 ) {
     val manager = AppGraph.downloadManager
     val all by manager.entries.collectAsStateWithLifecycle()
+    // A grid cell leaves composition when scrolled out of view. Keep requests on the downloads page.
+    val transferState by manager.traffic.state.collectAsStateWithLifecycle()
+    val repairScope = rememberCoroutineScope()
+    val repairs = remember { mutableStateMapOf<String, SubtitleRepair>() }
+    LaunchedEffect(transferState.epoch) {
+        repairs.filterValues { it != SubtitleRepair.BUSY }.keys.forEach { repairs.remove(it) }
+    }
+    fun repair(entry: DownloadEntry) {
+        if (repairs[entry.id] == SubtitleRepair.BUSY) return
+        repairs[entry.id] = SubtitleRepair.BUSY
+        repairScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) { OfflineMedia.repairSubtitles(entry) }
+                if (result != SubtitleRepair.COMPLETE) repairs[entry.id] = result
+            } finally {
+                if (repairs[entry.id] == SubtitleRepair.BUSY) repairs.remove(entry.id)
+            }
+        }
+    }
     val owned = all.filter(OfflineMedia::owned)
     val verified by produceState<List<DownloadEntry>?>(null, owned, offline) {
         if (offline) value = withContext(Dispatchers.IO) {
@@ -348,7 +367,7 @@ internal fun DownloadsScreen(
                                 })
                         }
                         if (e.status == DownloadStatus.DONE && e.sidecarIds.isNotEmpty()) {
-                            SubtitleRepairAction(e, offline, managing)
+                            SubtitleRepairAction(e, offline || !transferState.online, managing, repairs[e.id]) { repair(e) }
                         }
                         if (e.status != DownloadStatus.DONE && !managing) {
                             Box(Modifier.fillMaxWidth().height(4.dp).background(BrowseColors.glassStrong)) {
@@ -371,40 +390,23 @@ internal fun DownloadsScreen(
 }
 
 @Composable
-private fun SubtitleRepairAction(entry: DownloadEntry, offline: Boolean, managing: Boolean) {
+private fun SubtitleRepairAction(
+    entry: DownloadEntry, offline: Boolean, managing: Boolean, result: SubtitleRepair?, onRetry: () -> Unit,
+) {
     val missing by produceState(false, entry.id, entry.updatedAt, entry.metadata) {
         value = withContext(Dispatchers.IO) { AppGraph.downloadStore.sidecars.missing(entry).isNotEmpty() }
     }
     if (!missing) return
     Text("有外挂字幕未保存", color = BrowseColors.textSecondary, fontSize = 14.sp)
     if (managing) return
-    val transfer by AppGraph.downloadManager.traffic.state.collectAsStateWithLifecycle()
-    if (offline || !transfer.online) {
+    if (offline) {
         Text(SubtitleRepair.OFFLINE.message, color = BrowseColors.textSecondary, fontSize = 14.sp)
         return
     }
-    val scope = rememberCoroutineScope()
-    var result by remember(entry.id, transfer.epoch) { mutableStateOf<SubtitleRepair?>(null) }
-    var busy by remember(entry.id) { mutableStateOf(false) }
-    if (busy) {
-        Text(SubtitleRepair.BUSY.message, color = BrowseColors.textSecondary, fontSize = 14.sp)
-    } else {
-        result?.message?.takeIf { it.isNotEmpty() }?.let {
-            Text(it, color = BrowseColors.textSecondary, fontSize = 14.sp)
-        }
-        DetailChip("补下字幕", false, {
-            if (!busy) {
-                busy = true
-                scope.launch {
-                    try {
-                        result = withContext(Dispatchers.IO) { OfflineMedia.repairSubtitles(entry) }
-                    } finally {
-                        busy = false
-                    }
-                }
-            }
-        })
+    result?.message?.takeIf { it.isNotEmpty() }?.let {
+        Text(it, color = BrowseColors.textSecondary, fontSize = 14.sp)
     }
+    if (result != SubtitleRepair.BUSY) DetailChip("补下字幕", false, onRetry)
 }
 
 @Composable

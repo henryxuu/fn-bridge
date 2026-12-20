@@ -80,6 +80,7 @@ import com.yingqiao.bridge.ui.common.formatFileSize
 import com.yingqiao.bridge.ui.common.formatRating
 import com.yingqiao.bridge.ui.common.formatYear
 import com.yingqiao.bridge.ui.common.languageName
+import com.yingqiao.bridge.ui.common.sourceAudioDetails
 import com.yingqiao.bridge.ui.detail.components.EpisodeCard
 import com.yingqiao.bridge.ui.theme.BrowseColors
 
@@ -788,10 +789,7 @@ private fun DetailFileInfoCard(
             InfoLine("添加日期", dateText(source.added))
             InfoLine("IMDb", imdbId)
             source.audio.forEachIndexed { i, t ->
-                InfoLine("音轨 ${i + 1}", listOf(languageName(t.language), t.title, t.codecName.uppercase(),
-                    t.layout.ifBlank { if (t.channels > 0) "${t.channels} 声道" else "" },
-                    if (t.sampleRate > 0) "${t.sampleRate} Hz" else "", if (t.isDefault) "默认" else "")
-                    .filter { it.isNotBlank() }.distinct().joinToString(" · "))
+                InfoLine("音轨 ${i + 1}", t.sourceAudioDetails())
             }
             source.subtitles.forEachIndexed { i, t ->
                 InfoLine("字幕 ${i + 1}", listOf(languageName(t.language), t.title, t.format.uppercase(),

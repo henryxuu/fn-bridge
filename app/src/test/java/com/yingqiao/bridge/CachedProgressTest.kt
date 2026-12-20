@@ -31,13 +31,14 @@ class CachedProgressTest {
 
     private class Nas(var position: Int? = 3600) : ProgressRemote {
         var active = true
+        var duration = 7200
         val writes = mutableListOf<Int>()
         var apply = true
         var afterRead: () -> Unit = {}
         var beforeWrite: suspend () -> Unit = {}
         override fun active(key: ProgressKey) = active
         override suspend fun read(key: ProgressKey): RemotePoint? =
-            position?.let { RemotePoint(it, 7200, "video", "audio", "").also { afterRead() } }
+            position?.let { RemotePoint(it, duration, "video", "audio", "").also { afterRead() } }
 
         override suspend fun write(mark: Bookmark, original: RemotePoint): Boolean {
             beforeWrite()
@@ -109,6 +110,58 @@ class CachedProgressTest {
         assertNull(restart().target(key.item, key.file))
     }
 
+    @Test fun localPlaybackStartingDuringBackgroundReadKeepsItsOwnBaseline() = runBlocking {
+        val downloads = cachedMovie()
+        val nas = Nas()
+        var playing: String? = null
+        val progress = CachedProgress(files.newFolder(), downloads, { owner }, { nas }, { playing })
+        progress.refresh(owner, setOf(key.id))
+        nas.position = 4500
+        nas.afterRead = { playing = OfflineMedia.PREFIX + key.id }
+        progress.refresh(owner, setOf(key.id))
+        assertEquals(3600, downloads.entries.value.single().positionSec)
+        assertEquals(3600, progress.book.get(key)?.base)
+        progress.remember(key.id, 5400, 7200, false)
+        progress.refresh(owner, emptySet(), pendingOnly = true)
+        assertTrue(nas.writes.isEmpty())
+        assertEquals(4500, nas.position)
+        assertEquals(5400, progress.book.get(key)?.local)
+    }
+
+    @Test fun aDeletedTargetClearedDuringLaunchCannotRestoreAnOutdatedTime() = runBlocking {
+        val downloads = cachedMovie()
+        val nas = Nas()
+        val progress = CachedProgress(files.newFolder(), downloads, { owner }, { nas }, { null })
+        progress.refresh(owner, setOf(key.id))
+        progress.remember(key.id, 5400, 7200, false)
+        downloads.delete(downloads.entries.value.single())
+        val target = progress.target(key.item, key.file)!!
+        progress.refresh(owner, emptySet())
+        assertNull(progress.book.get(key))
+        nas.position = 4500
+        assertEquals(4500, progress.resume(target) { fail("obsolete conflict"); false })
+        assertEquals(listOf(5400), nas.writes)
+        nas.position = null
+        assertTrue(runCatching { progress.resume(target) { false } }.isFailure)
+    }
+
+    @Test fun damagedFileDoesNotBypassConflictWhenOpeningOnline() = runBlocking {
+        val downloads = cachedMovie()
+        val nas = Nas()
+        val progress = CachedProgress(files.newFolder(), downloads, { owner }, { nas }, { null })
+        progress.refresh(owner, setOf(key.id))
+        progress.remember(key.id, 5400, 7200, false)
+        downloads.localFileOrNull(downloads.entries.value.single())!!.writeText("x")
+        nas.position = 4500
+        assertNull(progress.target(key.item, "extended"))
+        val target = progress.target(key.item, key.file)!!
+        assertNull(target.cacheId)
+        var asked = false
+        assertEquals(4500, progress.resume(target) { asked = true; false })
+        assertTrue(asked)
+        assertTrue(nas.writes.isEmpty())
+    }
+
     @Test fun scopeIncludesServerUserItemAndFile() {
         assertTrue(key.belongsTo(owner))
         assertFalse(key.belongsTo(owner.copy(cacheServer = "different")))
@@ -128,6 +181,25 @@ class CachedProgressTest {
         assertNull(RemotePoint.parse(data, key(file = "other")))
         assertNull(RemotePoint.parse(data, key("other")))
         assertNull(RemotePoint.parse(data.put("item", JSONObject().put("guid","other")), key))
+    }
+
+    @Test fun ambiguousItemAndOverflowingDurationCannotResetProgress() {
+        val data = JSONObject("""{"guid":"film","media_guid":"cut","ts":3600,"item_guid":"other"}""")
+        assertNull(RemotePoint.parse(data, key))
+        data.put("item_guid", key.item).put("duration", 4294967296L + 3600)
+            .put("audio_guid", JSONObject.NULL).put("subtitle_guid", "null")
+        val point = RemotePoint.parse(data, key)!!
+        assertEquals(3600, point.seconds)
+        assertEquals("", point.audio)
+        assertEquals("", point.subtitle)
+    }
+
+    @Test fun missingServerDurationCannotImportPositionBeyondTheLocalMovie() = runBlocking {
+        val sync = sync()
+        val nas = Nas(3_600_000).apply { duration = 0 }
+        assertEquals(1200, sync.reconcile(movie, nas).seconds)
+        assertNull(sync.book.get(key))
+        assertTrue(nas.writes.isEmpty())
     }
 
     @Test fun freshServerSnapshotWinsAndUnchangedReconnectIsIdempotent() = runBlocking {
@@ -264,6 +336,47 @@ class CachedProgressTest {
         sync.reconcile(movie, nas)
         assertEquals(listOf(5400, 3000), nas.writes)
         assertFalse(sync.book.get(key)!!.pending)
+    }
+
+    @Test fun lostReadbackThenRewindToOldBaselineSurvivesDeletionAndRestart() = runBlocking {
+        val first = sync()
+        val nas = Nas()
+        first.reconcile(movie, nas)
+        first.remember(key, 5400, 7200, false)
+        nas.beforeWrite = { nas.active = false }
+        first.reconcile(movie, nas)
+        assertEquals(3600, first.book.get(key)?.base)
+        assertEquals(5400, first.book.get(key)?.awaitingReadback)
+        first.remember(key, 3600, 7200, false)
+        present = false
+        first.book.removeIfSynced(key)
+        val next = sync()
+        val mark = next.book.get(key)!!
+        assertEquals(5400, mark.awaitingReadback)
+        nas.active = true
+        nas.beforeWrite = {}
+        assertNull(next.reconcile(mark, nas).conflict)
+        assertEquals(listOf(5400, 3600), nas.writes)
+        assertEquals(3600, nas.position)
+        assertNull(sync().book.get(key))
+    }
+
+    @Test fun aDifferentServerEditDoesNotConfirmAnInterruptedUpload() = runBlocking {
+        val first = sync()
+        val nas = Nas()
+        first.reconcile(movie, nas)
+        first.remember(key, 5400, 7200, false)
+        nas.beforeWrite = { nas.active = false }
+        first.reconcile(movie, nas)
+        first.remember(key, 1800, 7200, false)
+        nas.active = true
+        nas.position = 4500
+        val next = sync()
+        val conflict = next.reconcile(movie, nas).conflict!!
+        assertEquals(1800, conflict.mark.local)
+        assertEquals(3600, conflict.mark.base)
+        assertEquals(4500, conflict.remote)
+        assertEquals(listOf(5400), nas.writes)
     }
 
     @Test fun losingWifiAfterChoosingRemoteKeepsTheChosenTimeAndBothRecords() = runBlocking {

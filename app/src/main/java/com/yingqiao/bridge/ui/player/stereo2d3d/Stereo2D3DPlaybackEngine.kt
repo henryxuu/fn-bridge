@@ -186,23 +186,32 @@ private fun Format.decodedAudio(index: Int) = AudioTrack(
 )
 
 internal fun formatAudioCodecLabel(sampleMimeType: String?, codecs: String? = null): String {
-    val mime = sampleMimeType.orEmpty().lowercase()
-    return when {
-        mime.contains("eac3-joc") -> "EAC3 Atmos"
-        mime.contains("eac3") -> "EAC3"
-        mime.contains("ac3") || mime.contains("ac-3") -> "AC3"
-        mime.contains("ac4") -> "AC4"
-        mime.contains("true-hd") || mime.contains("truehd") -> "TrueHD"
-        mime.contains("dts.hd") || mime.contains("dts-hd") -> "DTS-HD"
-        mime.contains("dts") -> "DTS"
-        mime.contains("mp4a") || mime.contains("aac") -> "AAC"
-        mime.contains("opus") -> "Opus"
-        mime.contains("flac") -> "FLAC"
-        mime.contains("vorbis") -> "Vorbis"
-        mime.contains("mpeg") -> "MP3"
-        mime.startsWith("audio/") -> mime.removePrefix("audio/").removePrefix("vnd.").uppercase()
-        !codecs.isNullOrBlank() -> codecs.substringBefore('.').uppercase()
-        else -> ""
+    val mime = sampleMimeType.orEmpty().substringBefore(';').trim().lowercase()
+    return when (mime) {
+        "audio/eac3-joc" -> "EAC3 Atmos"
+        "audio/eac3", "audio/e-ac-3" -> "EAC3"
+        "audio/ac3", "audio/ac-3" -> "AC3"
+        "audio/ac4" -> "AC4"
+        "audio/true-hd", "audio/truehd" -> "TrueHD"
+        "audio/vnd.dts.hd", "audio/dts-hd" -> "DTS-HD"
+        "audio/vnd.dts", "audio/dts" -> "DTS"
+        "audio/mp4a-latm", "audio/aac", "audio/aacp" -> "AAC"
+        "audio/opus" -> "Opus"
+        "audio/flac" -> "FLAC"
+        "audio/vorbis" -> "Vorbis"
+        "audio/mpeg-l1" -> "MP1"
+        "audio/mpeg-l2" -> "MP2"
+        "audio/mpeg", "audio/mp3" -> "MP3"
+        // A manifest can contain both video and audio codec IDs. Do not label
+        // an unknown input with the first ID or infer AAC from "mp4a" alone.
+        "", "audio/x-unknown", "audio/unknown" -> when (val id = codecs.orEmpty().trim().lowercase()) {
+            "mp4a.40.2", "mp4a.40.5", "mp4a.40.29" -> "AAC"
+            "ac-3" -> "AC3"
+            "ec-3" -> "EAC3"
+            "opus", "flac", "vorbis", "mp3" -> id.uppercase()
+            else -> ""
+        }
+        else -> if (mime.startsWith("audio/")) mime.removePrefix("audio/").removePrefix("vnd.").uppercase() else ""
     }
 }
 
