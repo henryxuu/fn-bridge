@@ -1,5 +1,6 @@
 package com.yingqiao.bridge
 
+import androidx.compose.ui.unit.dp
 import com.yingqiao.bridge.data.remote.StreamTarget
 import com.yingqiao.bridge.data.repository.PlaybackPlan
 import com.yingqiao.bridge.domain.model.PlayInfo
@@ -9,15 +10,20 @@ import com.yingqiao.bridge.domain.model.CinemaLight
 import com.yingqiao.bridge.domain.model.CinemaRoom
 import com.yingqiao.bridge.domain.model.CinemaSeat
 import com.yingqiao.bridge.domain.model.CinemaSettings
+import com.yingqiao.bridge.domain.model.Episode
+import com.yingqiao.bridge.domain.model.MediaSourceOption
 import com.yingqiao.bridge.domain.model.VideoFormat
 import com.yingqiao.bridge.ui.player.CinemaPose
 import com.yingqiao.bridge.ui.player.CinemaDock
 import com.yingqiao.bridge.ui.player.CinemaFinish
 import com.yingqiao.bridge.ui.player.CinemaGeometry
 import com.yingqiao.bridge.ui.player.CinemaPart
+import com.yingqiao.bridge.ui.player.MorePage
 import com.yingqiao.bridge.ui.player.PlayerPanel
 import com.yingqiao.bridge.ui.player.PlayerPhase
+import com.yingqiao.bridge.ui.player.PlayerToolbarLayout
 import com.yingqiao.bridge.ui.player.PlayerUiState
+import com.yingqiao.bridge.ui.player.cinemaBackTarget
 import com.yingqiao.bridge.ui.player.mesh
 import com.yingqiao.bridge.ui.player.placement
 import com.yingqiao.bridge.ui.player.reflectedLight
@@ -73,6 +79,46 @@ class CinemaTest {
         }
     }
 
+    @Test fun multipleMovieFilesNeverCreateAnEpisodeButton() {
+        val single = localPlan(VideoFormat.MONO_2D)
+        val versions = listOf(MediaSourceOption(0, "a", label = "A"), MediaSourceOption(1, "b", label = "B"))
+        val online = single.copy(target = single.target.copy(url = "https://nas.example/movie.mkv"))
+        for (width in listOf(480.dp, 739.dp, 740.dp, 840.dp)) {
+            for (plan in listOf(single, online, online.copy(sourceOptions = versions))) {
+                val state = PlayerUiState(plan = plan, cinemaMode = true)
+                val layout = PlayerToolbarLayout(width, state)
+                assertFalse(layout.episodesOnBar)
+                assertFalse(layout.episodesInMore)
+                assertEquals(plan.sourceOptions.size == 2, layout.sourcesInMore)
+            }
+        }
+    }
+
+    @Test fun episodesHaveOneEntryAfterTheListLoadsIncludingOffline() {
+        val local = localPlan(VideoFormat.MONO_2D)
+        val online = local.copy(target = local.target.copy(url = "https://nas.example/episode.mkv"))
+        val episodes = listOf(Episode("a", "第一集"), Episode("b", "第二集"))
+        for (plan in listOf(local, online)) for (count in 0..2) {
+            val state = PlayerUiState(plan = plan.copy(episodes = episodes.take(count)), cinemaMode = true)
+            val wide = PlayerToolbarLayout(740.dp, state)
+            val compact = PlayerToolbarLayout(739.dp, state)
+            assertEquals(count > 1, wide.episodesOnBar)
+            assertFalse(wide.episodesInMore)
+            assertFalse(compact.episodesOnBar)
+            assertEquals(count > 1, compact.episodesInMore)
+            assertFalse(compact.sourcesInMore)
+        }
+    }
+
+    @Test fun backFromEveryMorePageReturnsToMoreThenControls() {
+        for (page in MorePage.entries) {
+            assertEquals(PlayerPanel.SETTINGS, cinemaBackTarget(PlayerPanel.SETTINGS, page))
+        }
+        for (panel in PlayerPanel.entries) {
+            assertEquals(PlayerPanel.CONTROLS, cinemaBackTarget(panel, null))
+        }
+    }
+
     @Test fun onlyTransientElevationIsResetBetweenVisits() {
         val prefs = defaults.copy(room = CinemaRoom.PRIVATE, seat = CinemaSeat.BACK,
             widthPercent = 115, curved = true, light = CinemaLight.NORMAL)
@@ -93,7 +139,7 @@ class CinemaTest {
             val dome = PlayerUiState(plan = localPlan(format))
             assertTrue(dome.shouldUseStage)
             assertSame(dome, dome.withCinemaMode(true))
-            val flat = dome.copy(format = VideoFormat.MONO_2D)
+            val flat = dome.copy(formatSelection = VideoFormat.MONO_2D)
             assertFalse(flat.shouldUseStage)
             assertTrue(flat.withCinemaMode(true).shouldUseStage)
             assertFalse(flat.withCinemaMode(true).withCinemaMode(false).shouldUseStage)
@@ -164,17 +210,27 @@ class CinemaTest {
             for (left in listOf(false, true)) {
                 val dock = CinemaDock.place(eye, left)
                 val side = if (left) 1f else -1f
-                assertEquals(side * 26.5, (dock.yaw - yaw) / deg, .0001)
+                assertEquals(side * 27.5, (dock.yaw - yaw) / deg, .0001)
                 // Include the observed ~0.8 mm/dp and larger simulated scales.
                 for (dpMetres in listOf(.00070f, .00080f, .00096f)) {
-                    val half = atan2(CinemaDock.WIDTH_DP * dpMetres / 2, CinemaDock.RADIUS)
-                    assertTrue(abs(dock.yaw - yaw) - half > 16 * deg)
-                    assertTrue(abs(dock.yaw - yaw) + half < 38 * deg)
+                    val half = atan2(CinemaDock.widthDp(dpMetres) * dpMetres / 2, CinemaDock.distance(dpMetres))
+                    val captionEdge = atan2(CinemaDock.CAPTION_WIDTH_DP * dpMetres / 2, CinemaLayout.CAPTION_DISTANCE)
+                    assertTrue(abs(dock.yaw - yaw) - half >= captionEdge + deg - 1e-5)
+                    assertTrue(abs(dock.yaw - yaw) + half <= 36 * deg + 1e-5)
                 }
                 assertEquals(dock, CinemaDock.summon(eye, eye, left))
                 assertEquals(dock, CinemaDock.summon(eye, dock.copy(yaw = dock.yaw + 6.283185f), left))
                 assertFalse(CinemaDock.outOfReach(eye, dock))
             }
+        }
+    }
+
+    @Test fun cinemaWidthUsesPhysicalScaleAndFallsBackToAnOperableCompactBar() {
+        assertTrue(CinemaDock.widthDp(.00052f) >= 740)
+        assertTrue(CinemaDock.widthDp(.00080f) in 480..739)
+        assertTrue(CinemaDock.widthDp(.00096f) in 480..739)
+        for (invalid in listOf(0f, -1f, Float.NaN, Float.POSITIVE_INFINITY)) {
+            assertEquals(480, CinemaDock.widthDp(invalid))
         }
     }
 

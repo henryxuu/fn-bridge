@@ -2,6 +2,9 @@ package com.yingqiao.bridge
 
 import com.yingqiao.bridge.data.remote.FntvApi
 import com.yingqiao.bridge.data.remote.FntvHttp
+import com.yingqiao.bridge.data.remote.DirectStreamSessionState
+import com.yingqiao.bridge.data.remote.StreamRoute
+import com.yingqiao.bridge.data.remote.StreamTarget
 import com.yingqiao.bridge.data.remote.extractBasicAuthAndStripUserInfo
 import com.yingqiao.bridge.data.remote.filterHeadersForCrossOriginRedirect
 import com.yingqiao.bridge.data.remote.isFallbackHttpStatus
@@ -22,6 +25,25 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class StrmPlaybackTest {
+    @Test
+    fun preferredFallbackIsNotConfirmedUntilItReturnsMedia() {
+        val session = DirectStreamSessionState()
+        session.preferFallback.set(true)
+        assertNull(session.route.opened.value)
+        session.route.receivedMedia(fallback = true)
+        assertEquals(StreamRoute.Path.FALLBACK, session.route.opened.value)
+    }
+
+    @Test
+    fun successfulFallbackSurvivesLateReadsAndDoesNotLeakToAnotherSession() {
+        val route = StreamRoute()
+        route.receivedMedia(fallback = false)
+        assertEquals(StreamRoute.Path.PRIMARY, route.opened.value)
+        route.receivedMedia(fallback = true)
+        route.receivedMedia(fallback = false)
+        assertEquals(StreamRoute.Path.FALLBACK, route.opened.value)
+        assertNull(StreamRoute().opened.value)
+    }
 
     private fun testApi(): FntvApi = FntvApi(
         http = FntvHttp(),
@@ -29,6 +51,23 @@ class StrmPlaybackTest {
         token = "nas-token-123",
         accessCookie = "gate=ok",
     )
+
+    @Test fun missingCloudMetadataUsesOnlyTheSelectedStrmFile() {
+        val api = testApi()
+        val files = listOf(
+            StreamFileInfo("a", fileName = "movie.mp4"),
+            StreamFileInfo("b", path = "/library/movie.STRM"),
+        )
+        val link = StreamInfo(directLinks = listOf(DirectLink("https://cdn.example.com/movie.mkv")))
+        val (direct, relay) = api.makeStreamTargets("b", link, files, false)
+        assertEquals(CloudStorageInfo.TYPE_STRM, direct.cloudType)
+        assertEquals(CloudStorageInfo.TYPE_STRM, relay?.cloudType)
+        assertEquals(CloudStorageInfo.TYPE_STRM, api.makeStreamTarget("b", StreamInfo(), files, false).cloudType)
+        assertEquals(0, api.makeStreamTarget("a", link, files.reversed(), false).cloudType)
+        assertEquals(0, api.makeStreamTarget("a", link.copy(fileStream = files.last()), files, false).cloudType)
+        val declared = link.copy(cloudStorageInfo = CloudStorageInfo(type = CloudStorageInfo.TYPE_115))
+        assertEquals(CloudStorageInfo.TYPE_115, api.makeStreamTarget("b", declared, files, false).cloudType)
+    }
 
     @Test
     fun strmDirectLinkUsesTrimPlayerDefaultUaAndPreservesRefererAndNasFallback() {
@@ -105,6 +144,24 @@ class StrmPlaybackTest {
         assertTrue(primary.isHlsStream)
         assertEquals("https://cdn.example.com/live/master.m3u8", primary.url)
         assertNotNull(fallback)
+        assertNull(primary.compatibleFallback(fallback))
+    }
+
+    @Test
+    fun expiredManifestCannotFallBackToOriginalBytesOrViceVersa() {
+        val file = StreamTarget("https://nas.example/sample.mp4", emptyMap(), false, 0, "sample.mp4")
+        val manifest = file.copy(url = "https://nas.example/play/session", isHls = true)
+        val signedPlaylist = file.copy(url = "https://cdn.example/master.M3U8?token=1")
+        // 410 remains eligible for direct-link failover, but only within the same format.
+        assertTrue(isFallbackHttpStatus(410))
+        assertNull(manifest.compatibleFallback(file))
+        assertNull(signedPlaylist.compatibleFallback(file))
+        assertNull(file.compatibleFallback(manifest))
+        assertNull(file.compatibleFallback(signedPlaylist))
+        assertNull(manifest.compatibleFallback(null))
+        assertEquals(signedPlaylist, manifest.compatibleFallback(signedPlaylist))
+        val nasRange = file.copy(url = "https://nas.example/v/api/v1/media/range/test")
+        assertEquals(nasRange, file.compatibleFallback(nasRange))
     }
 
     @Test

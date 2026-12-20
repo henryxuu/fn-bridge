@@ -4,21 +4,19 @@ import android.graphics.Bitmap
 import com.pico.spatial.core.ecs.video.CypressMediaPlayer
 import com.yingqiao.bridge.domain.model.StereoMode
 import com.yingqiao.bridge.domain.model.SubtitleSettings
-import com.yingqiao.bridge.domain.model.SuperResolutionMode
 import com.yingqiao.bridge.ui.player.stereo2d3d.Stereo2D3DPlaybackEngine
 
 internal data class PlayerWindowUiState(
     val player: CypressMediaPlayer? = null,
     val stereoEngine: Stereo2D3DPlaybackEngine? = null,
-    val ai2dTo3dActive: Boolean = false,
     val nativeStereoContent: Boolean = false,
     val ambientLightEnabled: Boolean = false,
-    val superResolutionMode: SuperResolutionMode = SuperResolutionMode.OFF,
     val planKey: String? = null,
     val backendGeneration: Int = 0,
     val videoWidth: Int = 0,
     val videoHeight: Int = 0,
     val error: String? = null,
+    val canRetryAudio: Boolean = false,
 ) {
     val showsCaptionOverlay: Boolean
         get() = useSpatialCaptions(stereoEngine?.directSurfaceMode == true, nativeStereoContent, stereoEngine != null)
@@ -35,16 +33,15 @@ internal fun PlayerUiState.windowState(
     return PlayerWindowUiState(
         player = if (windowOwned) backend else null,
         stereoEngine = if (windowOwned) engine else null,
-        ai2dTo3dActive = ai2dTo3dActive,
         nativeStereoContent = effectiveFormat().stereo != StereoMode.MONO,
         ambientLightEnabled = windowOwned && ambientLightEnabled &&
             engine?.directSurfaceMode == false,
-        superResolutionMode = superResolutionMode,
         planKey = plan?.let { "${it.itemGuid}:${it.sourceIndex}:${it.target.url}" },
         backendGeneration = backendGeneration,
         videoWidth = videoWidth,
         videoHeight = videoHeight,
         error = error,
+        canRetryAudio = canRetryAudio,
     )
 }
 

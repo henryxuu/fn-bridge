@@ -110,12 +110,14 @@ private fun CachedDetail(
     val catalog = AppGraph.posters?.catalog ?: return
     val revision by catalog.revision.collectAsStateWithLifecycle()
     val done = saved?.takeIf { it.status == DownloadStatus.DONE }
-    val state by produceState(DetailUiState(), key, done, revision) {
+    val failed = saved?.takeIf { it.status == DownloadStatus.FAILED }?.message?.takeIf { it.isNotBlank() }
+    val state by produceState(DetailUiState(), key, done, revision, failed) {
         value = withContext(Dispatchers.IO) {
             val item = catalog.get(id) ?: saved?.episodeItem() ?: saved?.let { MediaItem(it.mediaGuid, it.title) }
-            val plan = done?.let { runCatching { OfflineMedia.plan(key,null,null,false) }.getOrNull() }
+            val opened = done?.let { runCatching { OfflineMedia.plan(key, null, null, false) } }
+            val plan = opened?.getOrNull()
             val v = plan?.videoTracks?.firstOrNull()
-            val source = if (v != null && done != null) MediaSourceOption(
+            val source = if (v != null) MediaSourceOption(
                 index = 0, mediaGuid = done.sourceId, label = "离线原画", fileSize = done.bytesTotal,
                 fileName = done.fileName, width = v.width, height = v.height, bitDepth = v.bitDepth,
                 codecName = v.codecName, resolutionType = v.resolutionType, colorRangeType = v.colorRangeType,
@@ -125,7 +127,9 @@ private fun CachedDetail(
                 durationSec = v?.durationSec?.takeIf { it > 0 } ?: item.durationSec),
                 sources = listOfNotNull(source),
                 actionMessage = when {
-                    done != null && source == null -> "本地文件不完整，请返回离线缓存检查"
+                    done != null && source == null ->
+                        (opened?.exceptionOrNull() as? OfflineOpenException)?.reason ?: OFFLINE_UNAVAILABLE
+                    failed != null -> failed
                     saved != null && done == null -> "下载尚未完成，请返回离线缓存管理"
                     done == null -> "仅保存了影片资料，联网下载后可离线播放"
                     done.sidecarIds.size > source?.subtitles.orEmpty().count { it.isExternal } -> "有外挂字幕未保存，原片仍可离线播放"
@@ -144,17 +148,21 @@ fun DetailRoute(
     guid: String,
     onBack: () -> Unit,
     onOpenDetail: (String) -> Unit,
-    onPlay: (String, Int, Int) -> Unit,
+    onPlay: (String, Int?, Int, String) -> Unit,
 ) {
     if (guid.startsWith(OfflineMedia.PREFIX) || guid.startsWith(OfflineCatalog.INFO)) {
-        CachedDetail(guid, onBack, onPlay)
+        CachedDetail(guid, onBack) { key, start, index -> onPlay(key, start, index, "") }
         return
     }
     val viewModel: DetailViewModel = viewModel(
         key = "detail-${com.yingqiao.bridge.platform.AppGraph.posters?.namespace}-$guid",
         factory = DetailViewModel.factory(guid),
     )
-    val state by viewModel.state.collectAsStateWithLifecycle()
+    val detail by viewModel.state.collectAsStateWithLifecycle()
+    // The detail ViewModel can outlive the player. Update the visible position on
+    // return without reloading the whole page or resetting the selected source.
+    val positionOnReturn = remember(viewModel) { AppGraph.playerController.recentOnlinePosition(guid) }
+    val state = detail.withResumePosition(positionOnReturn)
     val entries by AppGraph.downloadManager.entries.collectAsStateWithLifecycle()
     val draft = remember(state.item, state.selectedSource, state.sourcesTargetGuid) {
         state.item?.takeIf { it.guid == state.sourcesTargetGuid }?.let { item ->
@@ -173,9 +181,12 @@ fun DetailRoute(
         onOpenEpisode = onOpenDetail,
         onPlayFirst = {
             viewModel.firstPlayableGuid()?.let { targetGuid ->
-                if (local != null && local.mediaGuid == targetGuid) onPlay(OfflineMedia.PREFIX + local.id, local.positionSec, 0)
-                else onPlay(targetGuid, state.item?.takeIf { it.guid == targetGuid && !it.watched }?.watchedTs ?: 0,
-                    viewModel.firstPlayableSourceIndex(targetGuid))
+                if (local != null && local.mediaGuid == targetGuid) {
+                    onPlay(OfflineMedia.PREFIX + local.id, local.positionSec, 0, "")
+                } else {
+                    val source = state.selectedSource?.takeIf { state.sourcesTargetGuid == targetGuid }
+                    onPlay(targetGuid, state.onlineStartSeconds(targetGuid), source?.index ?: -1, source?.mediaGuid.orEmpty())
+                }
             }
         },
     )
@@ -654,8 +665,7 @@ private fun DetailHero(
                     if (!readOnly && item.type.cacheKind == CacheKind.EPISODES) {
                         DetailChip("选集缓存", false, onCacheEpisodes)
                     } else if (local != null) DetailChip("删除缓存", false, { onDelete(local) })
-                    else if (draft != null && source != null) DownloadAction(draft,
-                        listOf(source.label, source.resolutionType).filter { it.isNotBlank() }.distinct().joinToString(" · ").ifBlank { "所选片源" }, source.subtitles)
+                    else if (draft != null && source != null) DownloadAction(draft, source)
                 }
                 if (deletionFailed) Text("缓存删除失败，请重新选择后再试", color = colors.danger,
                     fontSize = 15.sp, modifier = Modifier.padding(top = 12.dp))

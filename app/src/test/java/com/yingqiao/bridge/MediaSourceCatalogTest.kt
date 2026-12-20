@@ -1,21 +1,187 @@
 package com.yingqiao.bridge
 
 import com.yingqiao.bridge.data.repository.MediaSourceCatalog
+import com.yingqiao.bridge.data.repository.forPlaybackFile
+import com.yingqiao.bridge.data.remote.FntvApi
+import com.yingqiao.bridge.data.remote.parseMediaItem
 import com.yingqiao.bridge.data.repository.resolveAudioTracksForVersion
+import com.yingqiao.bridge.data.repository.resolveSubtitleTracksForVersion
 import com.yingqiao.bridge.domain.model.AudioTrack
 import com.yingqiao.bridge.domain.model.DirectLink
+import com.yingqiao.bridge.domain.model.PlayInfo
 import com.yingqiao.bridge.domain.model.PlaybackQualityOption
 import com.yingqiao.bridge.domain.model.StreamFileInfo
 import com.yingqiao.bridge.domain.model.StreamInfo
 import com.yingqiao.bridge.domain.model.StreamQuality
+import com.yingqiao.bridge.domain.model.SubtitleTrack
 import com.yingqiao.bridge.domain.model.VideoTrack
 import com.yingqiao.bridge.ui.player.trackTitle
 import com.yingqiao.bridge.ui.player.stereo2d3d.formatAudioCodecLabel
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MediaSourceCatalogTest {
+    @Test fun canPlayAcceptsBooleansAndLegacyFlagsForItemsAndFiles() {
+        for ((value, expected) in listOf(
+            true to true, false to false, 1 to true, 0 to false,
+            "true" to true, "false" to false, "1" to true, "0" to false, null to true,
+        )) {
+            val row = JSONObject().put("guid", "b").put("file_name", "alternate.mkv")
+            if (value != null) row.put("can_play", value)
+            assertEquals(expected, parseMediaItem(row).canPlay)
+            val file = checkNotNull(FntvApi.parseStreamResponse(JSONObject().put("file_stream", row)).fileStream)
+            assertEquals(expected, file.canPlay)
+            val options = MediaSourceCatalog.buildSourceOptions(listOf(VideoTrack("v", "a")), listOf(file))
+            assertEquals(expected, options.any { it.mediaGuid == "b" })
+        }
+    }
+
+    @Test fun conflictingStreamRequiresTwoMatchingIdsAndAnExistingOtherFile() {
+        val files = listOf(StreamFileInfo("a"), StreamFileInfo("b"))
+        val list = FntvApi.StreamList(files = files)
+        val first = StreamInfo(videoStream = VideoTrack("track", "a"), fileStream = files.first())
+        assertTrue(list.identifiesOtherFile("b", first))
+        assertEquals(false, list.identifiesOtherFile("a", first))
+        assertEquals(false, list.identifiesOtherFile("b", first.copy(videoStream = null)))
+        assertEquals(false, list.identifiesOtherFile("b", first.copy(videoStream = VideoTrack("v", "b"))))
+        assertEquals(false, list.identifiesOtherFile("b", first.copy(fileStream = StreamFileInfo("local-id"))))
+        assertEquals(false, FntvApi.StreamList().identifiesOtherFile("b", first))
+    }
+
+    @Test
+    fun mixedProbeResultsRetainTheUnprobedVideoAcrossReordering() {
+        val known = VideoTrack("track-a", "a", width = 1920)
+        val unprobed = StreamFileInfo("b", path = "/media/alternate.VR180.MKV", size = 12345L)
+        val streams = FntvApi.StreamList(
+            videoStreams = listOf(known, VideoTrack("aux", "a")),
+            files = listOf(unprobed, StreamFileInfo("a", fileName = "primary.mp4"), unprobed),
+        )
+        val options = MediaSourceCatalog.buildSourceOptions(streams.fileVideos, streams.files)
+        assertEquals(listOf("a", "b"), options.map { it.mediaGuid })
+        assertEquals(listOf(0, 1), options.map { it.index })
+        assertEquals("alternate.VR180.MKV", options[1].fileName)
+        assertEquals(12345L, options[1].fileSize)
+        assertEquals("", options[1].videoGuid)
+        assertEquals(0, options[1].width)
+
+        val choice = MediaSourceCatalog.playbackSource(options, 0, "b", false, "a")
+        val discovered = VideoTrack("track-b", "", width = 3840)
+        val history = PlayInfo("item", mediaGuid = "a", videoGuid = "track-a")
+        val tracks = MediaSourceCatalog.playbackTracks(options, streams.fileVideos, choice, discovered, history)
+        assertEquals(listOf(known, discovered.copy(mediaGuid = "b")), tracks)
+        val wrong = MediaSourceCatalog.playbackTracks(options, streams.fileVideos, choice, known, history)
+        assertEquals("", wrong[1].guid)
+        assertEquals(0, wrong[1].width)
+
+        val refreshed = MediaSourceCatalog.buildSourceOptions(listOf(discovered.copy(mediaGuid = "b"), known), streams.files)
+        assertEquals(0, MediaSourceCatalog.playbackSource(refreshed, choice.index, "b", false, "a").index)
+    }
+
+    @Test
+    fun unassignedTracksAndSidecarsAreNeverMatchedByFileOrder() {
+        val streams = FntvApi.StreamList(
+            videoStreams = listOf(VideoTrack("unknown", "", width = 4096), VideoTrack("a-main", "a")),
+            files = listOf(
+                StreamFileInfo("sub", fileName = "caption.srt"),
+                StreamFileInfo("cover", fileName = "cover.jpg"),
+                StreamFileInfo("no", fileName = "blocked.mp4", canPlay = false),
+                StreamFileInfo("error", fileName = "bad.mkv", playError = "不可读"),
+                StreamFileInfo("", fileName = "untagged.mkv"),
+                StreamFileInfo("../invalid", fileName = "invalid.mp4"),
+                StreamFileInfo("a", fileName = "a.mkv"),
+                StreamFileInfo("b", fileName = "b.strm"),
+            ),
+        )
+        assertEquals(listOf("a-main"), streams.fileVideos.map { it.guid })
+        for (tracks in listOf(streams.fileVideos, emptyList())) {
+            val options = MediaSourceCatalog.buildSourceOptions(tracks, streams.files)
+            assertEquals(listOf("a", "b"), options.map { it.mediaGuid })
+            assertEquals(0, options[1].width)
+            assertTrue(runCatching { MediaSourceCatalog.playbackSource(options, 0, "sub", false, "sub") }.isFailure)
+        }
+        assertTrue(runCatching { MediaSourceCatalog.playbackSource(emptyList(), -1, "", true, "../invalid") }.isFailure)
+    }
+
+    @Test
+    fun extraVideoTracksAreNotSeparateFileChoices() {
+        val first = VideoTrack("primary", "one")
+        val streams = FntvApi.StreamList(
+            videoStreams = listOf(first, VideoTrack("aux", "one"), VideoTrack("other", "")),
+            files = listOf(StreamFileInfo("one", fileName = "one.mkv")),
+        )
+        assertTrue(streams.singleFile)
+        assertEquals(listOf(first), streams.fileVideos)
+        assertEquals("one", MediaSourceCatalog.buildSourceOptions(streams.fileVideos, streams.files).single().mediaGuid)
+
+        val multiple = streams.copy(videoStreams = streams.videoStreams.take(2) + VideoTrack("second", "two"),
+            files = streams.files + StreamFileInfo("two", fileName = "two.mkv"))
+        assertEquals(false, multiple.singleFile)
+        val options = MediaSourceCatalog.buildSourceOptions(multiple.fileVideos, multiple.files)
+        assertEquals(listOf("one", "two"), options.map { it.mediaGuid })
+        assertEquals("second", options[1].videoGuid)
+        assertEquals(1, options[1].index)
+    }
+
+    @Test
+    fun refreshUsesSelectedFileIdInsteadOfStaleIndexAndDoesNotSubstituteRemovedFiles() {
+        val tracks = listOf(VideoTrack("video-b", "b"), VideoTrack("video-a", "a"))
+        val options = MediaSourceCatalog.buildSourceOptions(tracks, listOf(StreamFileInfo("a", fileName = "a.mkv")))
+        assertEquals("", options.first().fileName)
+        assertEquals("a.mkv", options.last().fileName)
+        assertEquals(1, MediaSourceCatalog.playbackSource(options, 0, "a", false, "b").index)
+        assertEquals(MediaSourceCatalog.pickDefaultSourceIndex(options),
+            MediaSourceCatalog.playbackSource(options, -1, "", false, "b").index)
+        val removed = runCatching { MediaSourceCatalog.playbackSource(options, 0, "gone", false, "b") }
+        assertTrue(removed.exceptionOrNull() is IllegalStateException)
+    }
+
+    @Test
+    fun unprobedFilesRetainTheirOwnIndicesAndOnlyTheRequestedFileUsesItsStream() {
+        val options = MediaSourceCatalog.buildSourceOptions(emptyList(), listOf(
+            StreamFileInfo("a", fileName = "a.strm"), StreamFileInfo("b", fileName = "b.strm"),
+        ))
+        val history = PlayInfo("item", mediaGuid = "a", videoGuid = "video-a")
+        val choice = MediaSourceCatalog.playbackSource(options, 1, "", true, history.mediaGuid)
+        assertEquals("b", choice.mediaGuid)
+        val tracks = MediaSourceCatalog.playbackTracks(
+            options, emptyList(), choice, VideoTrack("video-b", "", width = 1920), history,
+        )
+        assertEquals(options.map { it.mediaGuid }, tracks.map { it.mediaGuid })
+        assertEquals(listOf("video-a", "video-b"), tracks.map { it.guid })
+        assertEquals(1920, tracks[choice.index].width)
+        assertEquals(0, tracks[0].width)
+        val missing = MediaSourceCatalog.playbackTracks(options, emptyList(), choice, null, history)
+        assertEquals("", missing[choice.index].guid)
+        assertEquals("b", MediaSourceCatalog.playbackSource(options, -1, "", true, "b").mediaGuid)
+        val onlyHistory = MediaSourceCatalog.playbackSource(emptyList(), -1, "", true, "a")
+        assertEquals("a", MediaSourceCatalog.playbackTracks(emptyList(), emptyList(), onlyHistory, null, history).single().mediaGuid)
+    }
+
+    @Test
+    fun switchingFilesRetainsPositionWithoutReusingOldTrackIdsInReports() {
+        val old = PlayInfo("item", mediaGuid = "a", videoGuid = "v", audioGuid = "en", subtitleGuid = "zh", tsSec = 91)
+        assertEquals(old, old.forPlaybackFile("a"))
+        assertEquals(PlayInfo("item", mediaGuid = "b", tsSec = 91), old.forPlaybackFile("b"))
+    }
+
+    @Test
+    fun audioAndSubtitlesNeverFallBackToAnotherFile() {
+        val wrongAudio = AudioTrack("audio-a", "音轨", mediaGuid = "a")
+        val scopedAudio = AudioTrack("audio-b", "音轨")
+        val wrongSubtitle = SubtitleTrack("sub-a", "字幕", mediaGuid = "a")
+        val scopedSubtitle = SubtitleTrack("sub-b", "字幕")
+        val audio = listOf(wrongAudio, scopedAudio)
+        val subtitles = listOf(wrongSubtitle, scopedSubtitle)
+        assertTrue(resolveAudioTracksForVersion(audio, listOf(wrongAudio), "b").isEmpty())
+        assertTrue(resolveSubtitleTracksForVersion(subtitles, listOf(wrongSubtitle), "b", false).isEmpty())
+        assertEquals(listOf(scopedAudio), resolveAudioTracksForVersion(audio, audio, "b"))
+        assertEquals(listOf(scopedSubtitle), resolveSubtitleTracksForVersion(subtitles, subtitles, "b", false))
+        assertEquals(listOf(scopedAudio), resolveAudioTracksForVersion(audio, emptyList(), "b", true))
+        assertEquals(listOf(scopedSubtitle), resolveSubtitleTracksForVersion(subtitles, emptyList(), "b", true))
+        assertEquals(listOf(wrongSubtitle), resolveSubtitleTracksForVersion(subtitles, emptyList(), "a", false))
+    }
 
     @Test
     fun buildSourceOptionsMatchesFilesDisambiguatesLabelsAndPrefers4kMkvOverRmvb() {

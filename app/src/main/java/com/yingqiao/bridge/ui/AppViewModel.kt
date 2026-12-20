@@ -8,8 +8,6 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.yingqiao.bridge.data.repository.AuthRepositoryImpl
 import com.yingqiao.bridge.data.repository.MediaRepository
 import com.yingqiao.bridge.domain.model.AccountConfig
-import com.yingqiao.bridge.domain.model.Stereo3DLevel
-import com.yingqiao.bridge.domain.model.SuperResolutionMode
 import com.yingqiao.bridge.platform.AppGraph
 import com.yingqiao.bridge.ui.player.PlayerController
 import kotlinx.coroutines.Dispatchers
@@ -91,17 +89,6 @@ internal class AppViewModel(
             guid = items.getOrNull(index)?.guid.orEmpty()
         }
         if (activeAccount != null && guid.isNotBlank()) {
-            val debug3dLevel = debugIntent?.getStringExtra("debug_3d_level").orEmpty()
-            val enableAi2d3d = debugIntent?.getBooleanExtra("debug_ai_2d3d", false) == true
-            if (debug3dLevel.isNotBlank()) {
-                player.setStereo3DLevel(Stereo3DLevel.fromStored(debug3dLevel))
-            } else if (enableAi2d3d) {
-                player.setStereo3DLevel(Stereo3DLevel.STANDARD)
-            }
-            val debugSr = debugIntent?.getStringExtra("debug_sr").orEmpty()
-            if (debugSr.isNotBlank()) {
-                player.setSuperResolutionMode(SuperResolutionMode.fromStored(debugSr))
-            }
             val debugStartSec = debugIntent?.getIntExtra("debug_start_sec", 0)?.coerceAtLeast(0) ?: 0
             debugIntent?.getFloatExtra("debug_hdr_brightness", -1f)
                 ?.takeIf { it >= 0f }

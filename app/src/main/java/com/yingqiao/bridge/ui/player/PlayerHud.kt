@@ -7,17 +7,16 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -43,14 +42,13 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -60,22 +58,15 @@ import com.pico.spatial.ui.design.Button
 import com.pico.spatial.ui.design.ButtonDefaults
 import com.pico.spatial.ui.design.IconButton
 import com.pico.spatial.ui.design.IconButtonDefaults
-import com.pico.spatial.ui.design.Switch
-import com.yingqiao.bridge.ui.theme.bridgeSwitchColors
 import com.pico.spatial.ui.design.Text
 import com.pico.spatial.ui.foundation.gesture.SpatialDragValue
 import com.pico.spatial.ui.foundation.gesture.detectSpatialDragGesture
 import com.pico.spatial.ui.foundation.hover.spatialHoverEffect
 import com.yingqiao.bridge.R
 import com.yingqiao.bridge.domain.model.ProjectionMode
-import com.yingqiao.bridge.domain.model.VideoFormat
 import com.yingqiao.bridge.domain.model.VrProjectionType
 import com.yingqiao.bridge.ui.common.Glyph
 import com.yingqiao.bridge.ui.common.Glyphs
-import com.yingqiao.bridge.ui.common.formatFileSize
-import com.yingqiao.bridge.ui.common.formatPosition
-import com.yingqiao.bridge.ui.player.stereo2d3d.DepthAccelerator
-import com.yingqiao.bridge.ui.player.stereo2d3d.SrAccelerator
 import com.yingqiao.bridge.ui.theme.AppColors
 import kotlin.math.roundToInt
 
@@ -108,34 +99,38 @@ internal fun PlayerHud(
     val latestOnBounds by rememberUpdatedState(onAnchorBoundsChanged)
     val latestOnLockBounds by rememberUpdatedState(onLockBoundsChanged)
 
+    val input = Modifier.pointerInput(cinema) {
+        awaitPointerEventScope {
+            var wasPressed = false
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                if (cinema != null) {
+                    if (event.type == PointerEventType.Enter) onHover(true)
+                    if (event.type == PointerEventType.Exit) onHover(false)
+                }
+                val pressed = event.changes.any { it.pressed }
+                if (pressed != wasPressed) onInteraction(pressed)
+                wasPressed = pressed
+            }
+        }
+    }
+    if (cinema != null) {
+        CinemaControls(state, controller, cinema, onToggleLock, onHide, onExit, onInteraction, input)
+        return
+    }
+
     Box(
         Modifier
             .fillMaxSize()
             .onSizeChanged { rootSizePx = it }
-            .pointerInput(Unit) {
-                awaitPointerEventScope {
-                    var wasPressed = false
-                    while (true) {
-                        val event = awaitPointerEvent(PointerEventPass.Initial)
-                        if (cinema != null) {
-                            if (event.type == PointerEventType.Enter) onHover(true)
-                            if (event.type == PointerEventType.Exit) onHover(false)
-                        }
-                        val pressed = event.changes.any { it.pressed }
-                        if (pressed != wasPressed) onInteraction(pressed)
-                        wasPressed = pressed
-                    }
-                }
-            }
+            .then(input)
             .clip(RoundedCornerShape(24.dp))
             .background(AppColors.glassStrong)
             .border(1.dp, AppColors.border, RoundedCornerShape(24.dp))
             .padding(horizontal = 24.dp, vertical = 16.dp),
     ) {
         when (state.panel) {
-            PlayerPanel.CONTROLS -> if (cinema != null) {
-                CinemaControls(state, controller, cinema, onToggleLock, onHide, onExit)
-            } else Controls(
+            PlayerPanel.CONTROLS -> Controls(
                 state = state,
                 controller = controller,
                 rootSizePx = rootSizePx,
@@ -145,13 +140,15 @@ internal fun PlayerHud(
                 onToggleLock = onToggleLock,
                 onLockBoundsChanged = { latestOnLockBounds(it) },
             )
-            PlayerPanel.CINEMA -> if (cinema != null) CinemaPanel(state.cinema, controller, cinema)
-            PlayerPanel.SETTINGS -> Settings(state, controller, narrow = cinema != null)
-            PlayerPanel.AI -> AiQualityPanel(controller)
+            PlayerPanel.CINEMA -> Unit
+            PlayerPanel.SETTINGS -> Settings(state, controller)
             PlayerPanel.EPISODES -> Episodes(state, controller)
-            PlayerPanel.SUBTITLES -> Subtitles(state, controller)
-            PlayerPanel.SOURCES -> Sources(state, controller)
-            PlayerPanel.QUALITY -> QualityPanel(state, controller)
+            PlayerPanel.SUBTITLES -> ScrollPanel(stringResource(R.string.player_panel_audio_subtitle), controller) {
+                SubtitleSection(controller) { controller.setPanel(PlayerPanel.CONTROLS) }
+            }
+            PlayerPanel.SOURCES -> ScrollPanel(stringResource(R.string.player_panel_source), controller) {
+                SourceSection(controller, showTitle = false) { controller.setPanel(PlayerPanel.CONTROLS) }
+            }
         }
     }
 }
@@ -215,7 +212,7 @@ private fun Controls(
                     contentColor = AppColors.textPrimary,
                 ),
             ) {
-                Glyph(Glyphs.Back, contentDescription = "退出", size = 22.dp)
+                Glyph(Glyphs.Close, contentDescription = "结束播放", size = 22.dp)
             }
             Column(Modifier.weight(1f)) {
                 Text(
@@ -227,8 +224,8 @@ private fun Controls(
                     overflow = TextOverflow.Ellipsis,
                 )
                 val context = listOfNotNull(
-                    if (plan?.isOffline == true) "离线原画" else plan?.subtitle?.takeIf { it.isNotBlank() },
-                    if (state.speed != 1f) "${state.speed}×" else null,
+                    plan?.subtitle?.takeIf { it.isNotBlank() },
+                    if (state.speed != 1f) playbackSpeedLabel(state.speed) else null,
                     if (state.phase == PlayerPhase.PAUSED) "已暂停" else null,
                     if (state.phase == PlayerPhase.ENDED) "已播完" else null,
                 ).joinToString("  ·  ")
@@ -263,7 +260,7 @@ private fun Controls(
                 if ((plan?.episodes?.size ?: 0) > 1) {
                     HudButton(Glyphs.Episodes, "选集") { controller.setPanel(PlayerPanel.EPISODES) }
                 }
-                if ((plan?.sourceOptions?.size ?: 0) > 1 || (plan?.videoTracks?.size ?: 0) > 1) {
+                if (state.canSelectSource) {
                     HudButton(Glyphs.Source, "片源") { controller.setPanel(PlayerPanel.SOURCES) }
                 }
             }
@@ -277,194 +274,116 @@ private fun Controls(
     }
 }
 
-// PrecisionSlider uses a subcomposition, so do not ask these columns for intrinsic sizes.
+/** Keep the way back visible even when the short VR panel is scrolled to the last option. */
 @Composable
-private fun SettingsGroups(narrow: Boolean, content: @Composable (Modifier, Modifier, Modifier) -> Unit) {
-    if (narrow) {
-        val full = Modifier.fillMaxWidth()
-        Column(full, verticalArrangement = Arrangement.spacedBy(18.dp)) { content(full, full, full) }
-    } else {
+private fun ScrollPanel(title: String, controller: PlayerController, content: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        PanelHeader(title) { controller.setPanel(PlayerPanel.CONTROLS) }
+        Column(
+            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            content = content,
+        )
+    }
+}
+
+@Composable
+private fun Settings(state: PlayerUiState, controller: PlayerController) {
+    ScrollPanel(stringResource(R.string.player_panel_settings_title), controller) {
+        val close = { controller.setPanel(PlayerPanel.CONTROLS) }
+        // The VR toolbar has room side by side but only 260 dp of height.
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(22.dp)) {
-            content(Modifier.weight(1.35f), Modifier.weight(1f), Modifier.weight(1.1f))
+            Box(Modifier.weight(1.7f)) { PlaybackSpeedSection(state, controller, close) }
+            Box(Modifier.weight(1f)) { PlaybackSliders(state, controller) }
+        }
+        FormatDisclosure(state, controller, close)
+        if (state.effectiveFormat().projection == ProjectionMode.VR180) {
+            Vr180Settings(state, controller)
+        }
+        if (state.supportsVideoEffects && state.hasCustomColors()) ResetColorButton(controller)
+        PlaybackDetails(state, controller)
+    }
+}
+
+@Composable
+private fun PlaybackSliders(state: PlayerUiState, controller: PlayerController) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        PanelSlider(
+            label = stringResource(R.string.player_slider_volume),
+            value = state.volume,
+            valueRange = 0f..1f,
+            valueText = "${(state.volume * 100).roundToInt()}%",
+            onValueChange = controller::setVolume,
+        )
+        if (state.supportsVideoEffects) {
+            PanelSlider(
+                label = stringResource(R.string.player_slider_brightness),
+                value = state.brightness,
+                valueRange = 0.25f..1.60f,
+                valueText = "${(state.brightness * 100).roundToInt()}%",
+                onValueChange = controller::setBrightness,
+            )
+        }
+        if ((state.plan?.skipStartSec ?: 0) > 0) {
+            AdvancedSwitchRow(
+                title = stringResource(R.string.player_switch_auto_skip_intro),
+                checked = state.autoSkip,
+                onCheckedChange = controller::setAutoSkip,
+            )
         }
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Settings(state: PlayerUiState, controller: PlayerController, narrow: Boolean) {
-    var vrFovDraft by remember(state.vrFov) { mutableFloatStateOf(state.vrFov) }
-    var vrDistanceDraft by remember(state.vrScreenDistance) {
-        mutableFloatStateOf(state.vrScreenDistance)
-    }
-    var brightnessDraft by remember(state.brightness) { mutableFloatStateOf(state.brightness) }
-    var volumeDraft by remember(state.volume) { mutableFloatStateOf(state.volume) }
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+private fun Vr180Settings(state: PlayerUiState, controller: PlayerController) {
+    // Commit only at release. A change recreates the hemisphere mesh.
+    var fov by remember(state.vrFov) { mutableFloatStateOf(state.vrFov) }
+    var distance by remember(state.vrScreenDistance) { mutableFloatStateOf(state.vrScreenDistance) }
+    PanelRow(label = stringResource(R.string.player_row_vr_projection))
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        PanelHeader(stringResource(R.string.player_panel_settings_title)) {
-            controller.setPanel(PlayerPanel.CONTROLS)
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (state.plan?.isOffline == false && state.plan.qualityOptions.size > 1) {
-                HudButton(Glyphs.Screen, "画质") { controller.setPanel(PlayerPanel.QUALITY) }
-            }
-            if (!state.effectiveFormat().isImmersive) {
-                HudButton(Glyphs.Sparkle, "超分辨率") { controller.setPanel(PlayerPanel.AI) }
-            }
-            if (!narrow) Text("画面与播放", color = AppColors.textSecondary, fontSize = 15.sp)
-        }
-        SettingsGroups(narrow) { formats, sliders, playback ->
-            Column(formats, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                FormatGroup(
-                    title = stringResource(R.string.player_section_planar_3d),
-                    formats = listOf(
-                        VideoFormat.AUTO,
-                        VideoFormat.MONO_2D,
-                        VideoFormat.SBS_3D,
-                        VideoFormat.TB_3D,
-                        VideoFormat.MV_HEVC_3D,
-                    ),
-                    state = state,
-                    controller = controller,
-                )
-                FormatGroup(
-                    title = stringResource(R.string.player_section_vr_formats),
-                    formats = listOf(
-                        VideoFormat.VR180_2D,
-                        VideoFormat.VR180_3D,
-                        VideoFormat.VR180_3D_TB,
-                        VideoFormat.VR360_2D,
-                        VideoFormat.VR360_3D,
-                        VideoFormat.VR360_3D_TB,
-                    ),
-                    state = state,
-                    controller = controller,
-                )
-                if (state.effectiveFormat().projection == ProjectionMode.VR180) {
-                    Text(
-                        stringResource(R.string.player_row_vr_projection),
-                        color = AppColors.textSecondary,
-                        fontSize = 13.sp,
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        VrProjectionType.entries.forEach { proj ->
-                            HudChip(
-                                label = proj.label,
-                                selected = state.vrProjection == proj,
-                            ) { controller.setVrProjection(proj) }
-                        }
-                    }
-                }
-                if (state.effectiveFormat().isImmersive) {
-                    PanelRow(
-                        label = stringResource(R.string.player_slider_vr_fov),
-                        value = "${vrFovDraft.roundToInt()}°",
-                    )
-                    PrecisionSlider(
-                        value = vrFovDraft,
-                        onValueChange = { vrFovDraft = it },
-                        onValueChangeFinished = { controller.setVrFov(vrFovDraft) },
-                        valueRange = 90f..180f,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Text(
-                        stringResource(R.string.player_hint_vr_fov),
-                        color = AppColors.textSecondary,
-                        fontSize = 12.sp,
-                        lineHeight = 17.sp,
-                    )
-                    PanelRow(
-                        label = stringResource(R.string.player_slider_vr_distance),
-                        value = "${vrDistanceDraft.roundToInt()} m",
-                    )
-                    PrecisionSlider(
-                        value = vrDistanceDraft,
-                        onValueChange = { vrDistanceDraft = it },
-                        onValueChangeFinished = { controller.setVrScreenDistance(vrDistanceDraft) },
-                        valueRange = 5f..30f,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            }
-            Column(sliders, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                PanelRow(
-                    label = stringResource(R.string.player_slider_brightness),
-                    value = "${(brightnessDraft * 100).roundToInt()}%",
-                )
-                PrecisionSlider(
-                    value = brightnessDraft,
-                    onValueChange = {
-                        brightnessDraft = it
-                        controller.setBrightness(it)
-                    },
-                    valueRange = 0.25f..1.60f,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                PanelRow(
-                    label = stringResource(R.string.player_slider_volume),
-                    value = "${(volumeDraft * 100).roundToInt()}%",
-                )
-                PrecisionSlider(
-                    value = volumeDraft,
-                    onValueChange = {
-                        volumeDraft = it
-                        controller.setVolume(it)
-                    },
-                    valueRange = 0f..1f,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Switch(
-                        colors = bridgeSwitchColors(),
-                        checked = state.autoSkip,
-                        onCheckedChange = { controller.setAutoSkip(it) },
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Text(
-                        stringResource(R.string.player_switch_auto_skip_intro),
-                        color = AppColors.textPrimary,
-                        fontSize = 14.sp,
-                    )
-                }
-            }
-            Column(playback, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    stringResource(R.string.player_row_speed),
-                    color = AppColors.textSecondary,
-                    fontSize = 13.sp,
-                )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f).forEach { speed ->
-                        HudChip(
-                            label = if (speed == 1.0f) "1.0x" else "${speed}x",
-                            selected = state.speed == speed,
-                        ) { controller.setSpeed(speed) }
-                    }
-                }
-                SubtitleAdjustments(state.subtitleSettings, controller)
+        VrProjectionType.entries.forEach { projection ->
+            HudChip(projection.label, state.vrProjection == projection) {
+                controller.setVrProjection(projection)
             }
         }
     }
-}
-
-@Composable
-private fun AiQualityPanel(controller: PlayerController) {
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        PanelHeader("超分辨率") { controller.setPanel(PlayerPanel.CONTROLS) }
-        SuperResolutionSection(controller)
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(22.dp)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            PanelRow(
+                label = stringResource(R.string.player_slider_vr_fov),
+                value = "${fov.roundToInt()}°",
+            )
+            PrecisionSlider(
+                value = fov,
+                onValueChange = { fov = it },
+                onValueChangeFinished = { controller.setVrFov(fov) },
+                valueRange = 90f..180f,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Text(
+                stringResource(R.string.player_hint_vr_fov),
+                color = AppColors.textSecondary,
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+            )
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            PanelRow(
+                label = stringResource(R.string.player_slider_vr_distance),
+                value = "${distance.roundToInt()} m",
+            )
+            PrecisionSlider(
+                value = distance,
+                onValueChange = { distance = it },
+                onValueChangeFinished = { controller.setVrScreenDistance(distance) },
+                valueRange = 5f..30f,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
     }
 }
 
@@ -498,122 +417,10 @@ private fun Episodes(state: PlayerUiState, controller: PlayerController) {
                             episode.title
                         },
                         selected = index == plan.currentIndex,
-                    ) { controller.selectEpisode(index) }
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun Subtitles(state: PlayerUiState, controller: PlayerController) {
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        PanelHeader(stringResource(R.string.player_panel_audio_subtitle)) {
-            controller.setPanel(PlayerPanel.CONTROLS)
-        }
-        SubtitleSection(controller) { controller.setPanel(PlayerPanel.CONTROLS) }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun QualityPanel(state: PlayerUiState, controller: PlayerController) {
-    val plan = state.plan
-    val options = plan?.qualityOptions.orEmpty()
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        PanelHeader(stringResource(R.string.player_panel_video_quality)) {
-            controller.setPanel(PlayerPanel.CONTROLS)
-        }
-        if (plan == null || options.isEmpty()) {
-            Text(
-                stringResource(R.string.player_msg_no_quality),
-                color = AppColors.textSecondary,
-                fontSize = 14.sp,
-            )
-        } else {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                options.forEach { option ->
-                    val label = if (option.detail.isNotBlank()) "${option.label} · ${option.detail}" else option.label
-                    HudChip(
-                        label = label,
-                        selected = option.id == plan.selectedQualityId,
-                    ) { controller.selectQuality(option) }
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun Sources(state: PlayerUiState, controller: PlayerController) {
-    val plan = state.plan
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        PanelHeader(stringResource(R.string.player_panel_select_version)) {
-            controller.setPanel(PlayerPanel.CONTROLS)
-        }
-        if (plan == null || (plan.sourceOptions.isEmpty() && plan.videoTracks.isEmpty())) {
-            Text(
-                stringResource(R.string.player_msg_no_sources),
-                color = AppColors.textSecondary,
-                fontSize = 14.sp,
-            )
-        } else if (plan.sourceOptions.isNotEmpty()) {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                plan.sourceOptions.forEach { option ->
-                    HudChip(
-                        label = option.label,
-                        selected = option.index == plan.sourceIndex,
-                    ) { controller.selectSource(option.index) }
-                }
-            }
-            val current = plan.sourceOptions.firstOrNull { it.index == plan.sourceIndex }
-            if (current != null) {
-                val info = listOfNotNull(
-                    current.filePath.ifBlank { current.fileName }.takeIf { it.isNotBlank() },
-                    formatFileSize(current.fileSize).takeIf { it.isNotBlank() },
-                ).joinToString(" · ")
-                if (info.isNotBlank()) {
-                    Text(info, color = AppColors.textSecondary, fontSize = 12.sp, lineHeight = 17.sp)
-                }
-            }
-        } else {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                plan.videoTracks.forEachIndexed { index, track ->
-                    val versionLabel = stringResource(R.string.player_source_version, index + 1)
-                    val label = listOf(
-                        track.resolutionType.ifBlank { "${track.width}x${track.height}" },
-                        track.codecName.uppercase(),
-                    ).filter { it.isNotBlank() }.joinToString(" · ")
-                    HudChip(
-                        label = label.ifBlank { versionLabel },
-                        selected = index == plan.sourceIndex,
-                    ) { controller.selectSource(index) }
+                    ) {
+                        if (index == plan.currentIndex) controller.setPanel(PlayerPanel.CONTROLS)
+                        else controller.selectEpisode(index)
+                    }
                 }
             }
         }
@@ -621,7 +428,7 @@ private fun Sources(state: PlayerUiState, controller: PlayerController) {
 }
 
 @Composable
-private fun PanelHeader(title: String, onBack: () -> Unit) {
+internal fun PanelHeader(title: String, onBack: () -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         IconButton(
             onClick = onBack,
@@ -634,37 +441,15 @@ private fun PanelHeader(title: String, onBack: () -> Unit) {
             Glyph(Glyphs.Back, "返回", size = 22.dp)
         }
         Spacer(Modifier.width(10.dp))
-        Text(title, color = AppColors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun FormatGroup(
-    title: String,
-    formats: List<VideoFormat>,
-    state: PlayerUiState,
-    controller: PlayerController,
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(title, color = AppColors.textSecondary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            formats.forEach { format ->
-                HudChip(format.label, state.format == format) {
-                    controller.setFormat(format)
-                    controller.setPanel(PlayerPanel.CONTROLS)
-                }
-            }
-        }
+        Text(title, color = AppColors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 16.sp,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
 @Composable
 private fun HudChip(label: String, selected: Boolean, onClick: () -> Unit) {
     Button(
+        modifier = Modifier.semantics { this.selected = selected },
         onClick = onClick,
         size = ButtonDefaults.Small,
         colors = ButtonDefaults.buttonColors(
@@ -672,25 +457,7 @@ private fun HudChip(label: String, selected: Boolean, onClick: () -> Unit) {
             contentColor = if (selected) AppColors.onAccent else AppColors.textPrimary,
         ),
     ) {
-        Text(label, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-    }
-}
-
-@Composable
-private fun HudTextButton(
-    label: String,
-    primary: Boolean = false,
-    onClick: () -> Unit,
-) {
-    Button(
-        onClick = onClick,
-        size = ButtonDefaults.Regular,
-        colors = ButtonDefaults.buttonColors(
-            containerColor = if (primary) AppColors.brandBlue.copy(alpha = 0.18f) else Color.Transparent,
-            contentColor = if (primary) AppColors.brandBlueLight else AppColors.textSecondary,
-        ),
-    ) {
-        Text(label, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        Text(if (selected) "✓ $label" else label, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
     }
 }
 
@@ -698,15 +465,14 @@ private fun HudTextButton(
 private fun HudButton(
     symbol: String,
     label: String,
-    primary: Boolean = false,
     onClick: () -> Unit,
 ) {
     Button(
         onClick = onClick,
         size = ButtonDefaults.Regular,
         colors = ButtonDefaults.buttonColors(
-            containerColor = if (primary) AppColors.brandBlue.copy(alpha = 0.18f) else Color.Transparent,
-            contentColor = if (primary) AppColors.brandBlueLight else AppColors.textPrimary,
+            containerColor = Color.Transparent,
+            contentColor = AppColors.textPrimary,
         ),
     ) {
         Glyph(symbol, null, size = 20.dp)

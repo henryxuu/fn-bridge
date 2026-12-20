@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FN Bridge · 头显视野仿真</title>
+  <link rel="icon" href="/logo.svg">
+  <link rel="stylesheet" href="/app.css">
+  <link rel="stylesheet" href="/player.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <div id="fn-bridge-view">
+    <div id="projection" aria-label="头显视野">
+      <div id="plane">
+        <div id="stage">
+          <div id="desk">
+            <section id="window" aria-label="FN Bridge">
+              <header id="bar"></header>
+              <main id="page"><div class="empty">正在打开片库…</div></main>
+              <div id="overlay" hidden><section id="dialog" role="dialog"></section></div>
+            </section>
+            <div id="system" aria-hidden="true"><img alt="" src="/logo.svg"></div>
+          </div>
+          <div id="toast" role="status"></div>
+          <div id="player" hidden></div>
+        </div>
+      </div>
+    </div>
+    <aside id="tools" aria-label="仿真控制"></aside>
+  </div>
+</body>
+</html>

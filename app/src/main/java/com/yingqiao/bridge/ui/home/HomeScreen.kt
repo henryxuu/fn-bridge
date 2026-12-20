@@ -121,7 +121,7 @@ fun HomeRoute(
     onSelectLibrary: (String) -> Unit,
     onOpenDetail: (String) -> Unit,
     onOpenDirectory: (String, String, String) -> Unit,
-    onPlayContinue: (String, Int, Int) -> Unit,
+    onPlayContinue: (String, Int?, Int) -> Unit,
     onLogout: () -> Unit,
     onDemo: () -> Unit,
 ) {
@@ -171,7 +171,7 @@ fun HomeRoute(
             val copy = local.firstOrNull { it.first.mediaGuid == item.guid && it.first in candidates }?.first
             if (copy != null) onPlayContinue(OfflineMedia.PREFIX + copy.id,
                 if (copy.positionUpdated > 0 || copy.positionSec > 0) copy.positionSec else item.tsSec, 0)
-            else onPlayContinue(item.guid, item.tsSec, -1)
+            else onPlayContinue(item.guid, null, -1)
         },
     )
 }

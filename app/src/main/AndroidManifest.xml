@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8" standalone="no"?>
 <manifest
-    xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:tools="http://schemas.android.com/tools">
+    xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
@@ -20,23 +19,9 @@
         android:roundIcon="@mipmap/ic_spatial_launcher"
         android:supportsRtl="true"
         android:theme="@style/Theme.YingqiaoBridge"
-        android:usesCleartextTraffic="true"
-        tools:targetApi="31">
+        android:usesCleartextTraffic="true">
         <service android:name=".data.download.DownloadService"
             android:foregroundServiceType="dataSync" android:exported="false" />
-        <!-- Enable Hexagon HTP NPU (FastRPC CDSP) and Adreno OpenCL GPU access on Android 12+ -->
-        <uses-native-library
-            android:name="libcdsprpc.so"
-            android:required="false" />
-        <uses-native-library
-            android:name="libOpenCL.so"
-            android:required="false" />
-        <uses-native-library
-            android:name="libadsprpc.so"
-            android:required="false" />
-        <uses-native-library
-            android:name="libsdsprpc.so"
-            android:required="false" />
         <activity
             android:configChanges="screenLayout|screenSize|smallestScreenSize|orientation|keyboardHidden|density"
             android:exported="true"

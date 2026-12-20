@@ -6,12 +6,26 @@ import androidx.media3.datasource.AssetDataSource
 import androidx.media3.datasource.DataSpec
 import androidx.test.platform.app.InstrumentationRegistry
 import com.yingqiao.bridge.data.repository.LocalDemo
+import com.yingqiao.bridge.data.download.OfflineCompatibility
+import com.yingqiao.bridge.domain.model.AudioTrack
+import com.yingqiao.bridge.domain.model.MediaSourceOption
+import com.yingqiao.bridge.domain.model.OfflineNotice
 import com.yingqiao.bridge.domain.usecase.SubtitleParser
 import org.junit.Assert.*
 import org.junit.Test
 
 class LocalDemoAssetTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
+
+    @Test fun offlineNoticeUsesLocalDecodersAndResetsOnSourceChange() {
+        val source = MediaSourceOption(0, "demo", label = "原画", fileName = LocalDemo.VIDEO,
+            codecName = "AVC", width = 1280, height = 720, bitDepth = 8,
+            audio = listOf(AudioTrack("a", "原声", codecName = "aac")))
+        assertNull(OfflineCompatibility.check(source))
+        assertEquals(OfflineNotice.VIDEO_SIZE, OfflineCompatibility.check(source.copy(width = 131072)))
+        assertEquals(OfflineNotice.UNKNOWN_VIDEO, OfflineCompatibility.check(source.copy(width = 0)))
+        assertNull(OfflineCompatibility.check(source))
+    }
 
     @Test fun media3ReadsAndSeeksInBundledAsset() {
         val plan = LocalDemo().plan(null, null, true)

@@ -19,7 +19,7 @@ internal fun BrowseContent(
     onSelectLibrary: (String) -> Unit,
     push: (AppScreen) -> Unit,
     pop: () -> Unit,
-    openPlayer: (String, Int, Int) -> Unit,
+    openPlayer: (String, Int?, Int, String) -> Unit,
     onLogout: () -> Unit,
     onDemo: () -> Unit,
 ) {
@@ -42,7 +42,7 @@ internal fun BrowseContent(
                             ),
                         )
                     },
-                    onPlayContinue = openPlayer,
+                    onPlayContinue = { guid, start, index -> openPlayer(guid, start, index, "") },
                     onLogout = onLogout,
                     onDemo = onDemo,
                 )
@@ -69,7 +69,7 @@ internal fun BrowseContent(
                     guid = screen.guid,
                     onBack = { pop() },
                     onOpenDetail = { push(AppScreen.Detail(it)) },
-                    onPlay = { guid, seconds, source -> openPlayer(guid, seconds, source) },
+                    onPlay = openPlayer,
                 )
             }
         }

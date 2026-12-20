@@ -1,7 +1,6 @@
 package com.yingqiao.bridge.data.repository
 
 import com.yingqiao.bridge.domain.model.Credit
-import com.yingqiao.bridge.domain.model.DecoderMode
 import com.yingqiao.bridge.domain.model.Episode
 import com.yingqiao.bridge.domain.model.ItemListPage
 import com.yingqiao.bridge.domain.model.MediaItem
@@ -15,6 +14,11 @@ import com.yingqiao.bridge.domain.model.VideoFormat
 import com.yingqiao.bridge.domain.model.VrProjectionType
 
 interface MediaRepository {
+    companion object {
+        /** Resolve against the fresh play/info response. An explicit zero means restart. */
+        const val RESUME_FROM_HISTORY = -1
+    }
+
     suspend fun continueWatching(): List<PlayListItem>
     suspend fun libraries(): List<MediaLibrary>
     suspend fun additions(libraryGuid: String, limit: Int): List<MediaItem>
@@ -39,17 +43,13 @@ interface MediaRepository {
         itemGuid: String,
         sourceIndex: Int = -1,
         preferredFormat: VideoFormat,
-        forceHevcToH264: Boolean = false,
-        forceSdr: Boolean = true,
         subtitleGuid: String = "",
         audioGuid: String = "",
-        decoderMode: DecoderMode = DecoderMode.HARDWARE,
-        dolbyVision: Boolean = false,
         autoSubtitle: Boolean = true,
         forceCompatibleTranscode: Boolean = false,
-        startTimestampSec: Int = 0,
-        useNasLocal: Boolean = false,
+        startTimestampSec: Int = RESUME_FROM_HISTORY,
         preferredQuality: PlaybackQualityOption? = null,
+        sourceMediaGuid: String = "",
     ): PlaybackPlan
 
     suspend fun recordProgress(
@@ -101,7 +101,6 @@ data class PlaybackPlan(
     val isTranscoding: Boolean = false,
     val transcodeResolution: String = "",
     val transcodeBitrate: Long = 0L,
-    val isAnimeContentHint: Boolean = false,
     val vrProjection: VrProjectionType = VrProjectionType.ERP,
     val sourceOptions: List<MediaSourceOption> = emptyList(),
     val qualityOptions: List<PlaybackQualityOption> = listOf(PlaybackQualityOption.ORIGINAL),

@@ -117,6 +117,56 @@ class OfflineTest {
         assertFalse(saved.belongsTo("other","a"))
     }
 
+    @Test fun localPlaybackKeepsNativeLayoutsWithoutServerConversion() {
+        for ((name, codec, format) in listOf(
+            Triple("movie.mkv", "hevc", VideoFormat.MONO_2D),
+            Triple("movie.360p.mp4", "hevc", VideoFormat.MONO_2D),
+            Triple("movie.HSBS.mkv", "hevc", VideoFormat.SBS_3D),
+            Triple("movie.HOU.mkv", "hevc", VideoFormat.TB_3D),
+            Triple("movie.mov", "mvhevc", VideoFormat.MV_HEVC_3D),
+            Triple("movie.VR180.LR.mp4", "hevc", VideoFormat.VR180_3D),
+            Triple("movie.VR360.TB.mp4", "hevc", VideoFormat.VR360_3D_TB),
+        )) {
+            val track = VideoTrack("v", entry.sourceId, codecName = codec, width = 3840, height = 2160)
+            val streams = FntvApi.StreamList(videoStreams = listOf(track))
+            val saved = entry.copy(
+                fileName = name, status = DownloadStatus.DONE, bytesDone = entry.bytesTotal,
+                metadata = OfflineMedia.snapshot(streams, entry.sourceId),
+            )
+            // Downloaded files have opaque names. Format detection must use saved metadata.
+            val url = "file:///private/${saved.id}"
+            val plan = OfflineMedia.localPlan(saved, url, null, null, false)
+            assertEquals(name, format, plan.format)
+            assertTrue(plan.isOffline)
+            assertEquals(url, plan.target.url)
+            assertFalse(plan.isTranscoding)
+            assertNull(plan.fallbackTarget)
+        }
+    }
+
+    @Test fun untaggedTrackOfASingleFileKeepsItsDimensionsInTheOfflineCopy() {
+        val streams = FntvApi.StreamList(
+            videoStreams = listOf(VideoTrack("v", "", codecName = "hevc", width = 3840, height = 1080)),
+            files = listOf(StreamFileInfo(entry.sourceId, fileName = entry.fileName)),
+        )
+        val saved = entry.copy(status = DownloadStatus.DONE, bytesDone = entry.bytesTotal,
+            metadata = OfflineMedia.snapshot(streams, entry.sourceId))
+        val plan = OfflineMedia.localPlan(saved, "file:///private/${saved.id}", null, null, false)
+        assertEquals(VideoFormat.SBS_3D, plan.format)
+        assertEquals(3840, plan.videoTracks.single().width)
+    }
+
+    @Test fun localPlaybackRestoresFisheyeProjectionFromOriginalFileName() {
+        val streams = FntvApi.StreamList(videoStreams = listOf(VideoTrack("v", entry.sourceId)))
+        val saved = entry.copy(
+            fileName = "clip.MKX200.LR.mp4", status = DownloadStatus.DONE, bytesDone = entry.bytesTotal,
+            metadata = OfflineMedia.snapshot(streams, entry.sourceId),
+        )
+        val plan = OfflineMedia.localPlan(saved, "file:///private/${saved.id}", null, null, false)
+        assertEquals(VideoFormat.VR180_3D, plan.format)
+        assertEquals(VrProjectionType.FISHEYE_200, plan.vrProjection)
+    }
+
     @Test fun confirmedRemovalIsLimitedToOneVersionEvenAfterResumePositionChanges() {
         val store = DownloadStore(tmp.newFolder())
         val done = entry.copy(status = DownloadStatus.DONE, bytesDone = 6)

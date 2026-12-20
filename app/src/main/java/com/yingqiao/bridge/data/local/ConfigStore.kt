@@ -225,13 +225,6 @@ class ConfigStore(context: Context) {
             .apply()
     }
 
-    fun getSubtitle3DDistance(): Float =
-        prefs.getFloat(KEY_SUBTITLE_3D_DISTANCE, 0.5f).coerceIn(0f, 1f)
-
-    fun setSubtitle3DDistance(value: Float) {
-        prefs.edit().putFloat(KEY_SUBTITLE_3D_DISTANCE, value.coerceIn(0f, 1f)).apply()
-    }
-
     // Separate from legacy screen scale, window lighting, and VR position. Never store eye pose.
     fun getCinemaSettings(): CinemaSettings = CinemaSettings(
         room = CinemaRoom.entries.firstOrNull { it.name == prefs.getString("hall_v2_room", null) } ?: CinemaRoom.DARK,
@@ -297,64 +290,10 @@ class ConfigStore(context: Context) {
         prefs.edit().putBoolean(KEY_AUTO_SKIP, value).apply()
     }
 
-    fun getForceHevcToH264(): Boolean = prefs.getBoolean(KEY_FORCE_HEVC_H264, false)
-
-    fun setForceHevcToH264(value: Boolean) {
-        prefs.edit().putBoolean(KEY_FORCE_HEVC_H264, value).apply()
-    }
-
-    fun getForceSdr(): Boolean = prefs.getBoolean(KEY_FORCE_SDR, true)
-
-    fun setForceSdr(value: Boolean) {
-        prefs.edit().putBoolean(KEY_FORCE_SDR, value).apply()
-    }
-
-    fun getDecoderMode(): String = prefs.getString(KEY_DECODER_MODE, "HARDWARE") ?: "HARDWARE"
-
-    fun setDecoderMode(value: String) {
-        prefs.edit().putString(KEY_DECODER_MODE, value).apply()
-    }
-
-    fun getShowVideoDetails(): Boolean = prefs.getBoolean(KEY_SHOW_VIDEO_DETAILS, false)
-
-    fun setShowVideoDetails(value: Boolean) {
-        prefs.edit().putBoolean(KEY_SHOW_VIDEO_DETAILS, value).apply()
-    }
-
-    fun getDolbyVision(): Boolean = prefs.getBoolean(KEY_DOLBY_VISION, false)
-
-    fun setDolbyVision(value: Boolean) {
-        prefs.edit().putBoolean(KEY_DOLBY_VISION, value).apply()
-    }
-
     fun getPreferredFormat(): String = prefs.getString(KEY_FORMAT, "AUTO") ?: "AUTO"
 
     fun setPreferredFormat(value: String) {
         prefs.edit().putString(KEY_FORMAT, value).apply()
-    }
-
-    fun getDepthModel(): String? = prefs.getString(KEY_DEPTH_MODEL, null)
-
-    fun setDepthModel(value: String) {
-        prefs.edit().putString(KEY_DEPTH_MODEL, value).apply()
-    }
-
-    fun getStereo3DLevel(): String = prefs.getString(KEY_STEREO_3D_LEVEL, "STANDARD") ?: "STANDARD"
-
-    fun setStereo3DLevel(value: String) {
-        prefs.edit().putString(KEY_STEREO_3D_LEVEL, value).apply()
-    }
-
-    fun getSuperResolutionMode(): String = prefs.getString(KEY_SUPER_RES_MODE, "OFF") ?: "OFF"
-
-    fun setSuperResolutionMode(value: String) {
-        prefs.edit().putString(KEY_SUPER_RES_MODE, value).apply()
-    }
-
-    fun getUseNasLocal(): Boolean = prefs.getBoolean(KEY_NAS_LOCAL, false)
-
-    fun setUseNasLocal(value: Boolean) {
-        prefs.edit().putBoolean(KEY_NAS_LOCAL, value).apply()
     }
 
     fun getLastBaseUrl(): String = prefs.getString(KEY_LAST_BASE, "") ?: ""
@@ -387,7 +326,6 @@ class ConfigStore(context: Context) {
         private const val KEY_VIDEO_SATURATION = "player_video_saturation"
         private const val KEY_VIDEO_CONTRAST = "player_video_contrast"
         private const val KEY_HIGH_NITS_CLIP = "player_high_nits_clip"
-        private const val KEY_SUBTITLE_3D_DISTANCE = "player_subtitle_3d_distance"
         private const val KEY_SUBTITLE_HEIGHT = "player_subtitle_height_percent"
         private const val KEY_SUBTITLE_DELAY_MS = "player_subtitle_delay_ms"
         private const val KEY_SUBTITLE_FONT_SIZE = "player_subtitle_font_size_percent"
@@ -400,16 +338,7 @@ class ConfigStore(context: Context) {
         private const val KEY_VR_HUD_POSITION_Y = "player_vr_hud_position_y"
         private const val KEY_VR_HUD_POSITION_Z = "player_vr_hud_position_z"
         private const val KEY_AUTO_SKIP = "player_auto_skip"
-        private const val KEY_FORCE_HEVC_H264 = "player_force_hevc_h264"
-        private const val KEY_FORCE_SDR = "player_force_sdr"
-        private const val KEY_DECODER_MODE = "player_decoder_mode"
-        private const val KEY_SHOW_VIDEO_DETAILS = "player_show_video_details"
-        private const val KEY_DOLBY_VISION = "player_dolby_vision"
         private const val KEY_FORMAT = "player_format"
-        private const val KEY_STEREO_3D_LEVEL = "player_stereo_3d_level"
-        private const val KEY_DEPTH_MODEL = "player_depth_model"
-        private const val KEY_SUPER_RES_MODE = "player_super_res_mode"
-        private const val KEY_NAS_LOCAL = "player_nas_local"
         private const val KEY_LAST_BASE = "last_base_url"
         private const val KEY_TRUSTED = "trusted_hosts"
     }

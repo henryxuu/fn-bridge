@@ -22,6 +22,8 @@ import java.io.InputStream
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.min
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * Thrown when a progressive direct-play URL (such as an extensionless STRM 302 link)
@@ -40,9 +42,24 @@ internal class UnexpectedHlsStreamException(
     HttpDataSource.HttpDataSourceException.TYPE_OPEN,
 )
 
+/** The next request may prefer the fallback before that route has returned any media. */
+internal class StreamRoute {
+    enum class Path { PRIMARY, FALLBACK }
+
+    private val confirmed = MutableStateFlow<Path?>(null)
+    val opened = confirmed.asStateFlow()
+
+    fun receivedMedia(fallback: Boolean) {
+        // Fallback is sticky. Don't let a late parallel read from the old URL undo it.
+        if (fallback) confirmed.value = Path.FALLBACK
+        else confirmed.compareAndSet(null, Path.PRIMARY)
+    }
+}
+
 /** Shared per-playback state across repeated [FntvOkHttpDataSource.open] calls. */
 internal class DirectStreamSessionState {
     val preferFallback = AtomicBoolean(false)
+    val route = StreamRoute()
     val stripInitialRange = AtomicBoolean(false)
     val last115RequestAtMs = AtomicLong(0L)
 }
@@ -113,9 +130,10 @@ internal class FntvOkHttpDataSource(
     private val client: OkHttpClient,
     private val cloudProbeClient: OkHttpClient = client,
     private val primary: StreamTarget,
-    private val fallback: StreamTarget?,
+    fallback: StreamTarget?,
     private val sessionState: DirectStreamSessionState = DirectStreamSessionState(),
 ) : BaseDataSource(/* isNetwork = */ true) {
+    private val fallback = primary.compatibleFallback(fallback)
 
     class Factory(
         private val client: OkHttpClient,
@@ -141,6 +159,7 @@ internal class FntvOkHttpDataSource(
     private var currentUri: Uri? = null
     private var bytesToRead: Long = C.LENGTH_UNSET.toLong()
     private var bytesRead: Long = 0L
+    private var pendingFallback: Boolean? = null
 
     // Seamless chunk continuation for cloud backends (such as Quark) that throttle
     // open-ended `Range: bytes=0-` streams and require bounded 10 MiB range windows.
@@ -410,6 +429,9 @@ internal class FntvOkHttpDataSource(
                 }
             }
             bytesRead = 0L
+            pendingFallback = if (isPrimaryStream && dataSpec.httpMethod == DataSpec.HTTP_METHOD_GET &&
+                (code == 200 || code == 206) && !isHtmlErrorResponse(contentType)
+            ) attemptedFallback else null
             opened = true
             transferStarted(dataSpec)
             return bytesToRead
@@ -440,6 +462,10 @@ internal class FntvOkHttpDataSource(
                 )
             }
             if (read != -1) {
+                if (read > 0) pendingFallback?.let {
+                    sessionState.route.receivedMedia(it)
+                    pendingFallback = null
+                }
                 bytesRead += read
                 if (chunkRemainingInResponse > 0L) {
                     chunkRemainingInResponse = (chunkRemainingInResponse - read).coerceAtLeast(0L)
@@ -559,6 +585,7 @@ internal class FntvOkHttpDataSource(
     override fun close() {
         val wasOpened = opened
         opened = false
+        pendingFallback = null
         val incomplete = if (chunkedTarget != null) {
             chunkRemainingInResponse > 0L
         } else {

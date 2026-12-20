@@ -5,6 +5,16 @@ import android.os.Environment
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.NoSuchFileException
+import java.nio.file.attribute.BasicFileAttributes
+
+internal enum class OfflineFileIssue(val message: String) {
+    MISSING("本地文件缺失，请重新缓存"),
+    INCOMPLETE("本地文件不完整，请在「我的下载」中删除后重新缓存"),
+}
+
+internal const val OFFLINE_UNAVAILABLE = "该视频暂时无法播放"
 
 /** Lifecycle of one downloaded title. */
 enum class DownloadStatus { QUEUED, DOWNLOADING, PAUSED, DONE, FAILED }
@@ -118,7 +128,7 @@ class DownloadStore(private val root: File) {
             when {
                 complete(entry) -> entry.copy(status = DownloadStatus.DONE, bytesDone = entry.bytesTotal, message = "", resumePending = false)
                 entry.status == DownloadStatus.DONE -> entry.copy(status = DownloadStatus.FAILED,
-                    bytesDone = resumeOffset(entry), message = "本地文件缺失或不完整，请删除后重新缓存")
+                    bytesDone = resumeOffset(entry), message = playbackFileIssue(entry)?.message ?: OFFLINE_UNAVAILABLE)
                 else -> entry.copy(bytesDone = resumeOffset(entry),
                     resumePending = entry.resumePending || entry.status == DownloadStatus.DOWNLOADING || entry.status == DownloadStatus.QUEUED,
                     status = if (entry.status == DownloadStatus.FAILED) entry.status else DownloadStatus.PAUSED)
@@ -129,6 +139,21 @@ class DownloadStore(private val root: File) {
     }
 
     fun complete(entry: DownloadEntry): Boolean = entry.bytesTotal > 0 && fileFor(entry).let { it.isFile && it.length() == entry.bytesTotal }
+
+    /** A failed stat or an unreadable volume is not evidence of a damaged download. */
+    internal fun playbackFileIssue(entry: DownloadEntry): OfflineFileIssue? {
+        if (entry.status != DownloadStatus.DONE || entry.storageVersion != 2 || entry.bytesTotal <= 0) return null
+        return try {
+            val info = Files.readAttributes(fileFor(entry).toPath(), BasicFileAttributes::class.java)
+            if (info.isRegularFile && info.size() != entry.bytesTotal) OfflineFileIssue.INCOMPLETE else null
+        } catch (_: NoSuchFileException) {
+            if (root.isDirectory) OfflineFileIssue.MISSING else null
+        } catch (_: java.io.IOException) {
+            null
+        } catch (_: SecurityException) {
+            null
+        }
+    }
 
     @Synchronized
     internal fun addBatch(entries: List<DownloadEntry>) {

@@ -22,8 +22,6 @@ internal fun PlayerUiState.stageSurface(isDirectVr: Boolean): PlayerStageUiState
         computeCinemaSurfaceSize(
             sourceWidth = videoWidth,
             sourceHeight = videoHeight,
-            ai2dTo3dActive = ai2dTo3dActive,
-            srMode = superResolutionMode,
         )
     }
     return PlayerStageUiState(surfaceW, surfaceH, isDirectVr)
@@ -33,5 +31,6 @@ internal sealed interface PlayerStageEvent {
     data object Attached : PlayerStageEvent
     data object Detached : PlayerStageEvent
     data object Paused : PlayerStageEvent
+    data object Resumed : PlayerStageEvent
     data object Close : PlayerStageEvent
 }

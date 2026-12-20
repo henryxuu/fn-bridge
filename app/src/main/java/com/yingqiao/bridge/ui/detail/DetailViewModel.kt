@@ -216,15 +216,6 @@ class DetailViewModel(
         }
     }
 
-    fun firstPlayableSourceIndex(targetGuid: String): Int {
-        val current = _state.value
-        return if (current.sourcesTargetGuid == targetGuid && current.sources.isNotEmpty()) {
-            current.selectedSourceIndex.coerceIn(0, current.sources.lastIndex)
-        } else {
-            -1
-        }
-    }
-
     companion object {
         fun factory(guid: String): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")

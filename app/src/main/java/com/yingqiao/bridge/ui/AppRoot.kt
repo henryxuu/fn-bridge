@@ -57,6 +57,7 @@ import androidx.compose.ui.draw.drawWithContent
 import com.yingqiao.bridge.ui.theme.BrowseColors
 import com.yingqiao.bridge.ui.theme.BrowseTheme
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.map
@@ -229,13 +230,6 @@ internal fun AppRoot(
     fun closePlayer() {
         playerRequested = false
         model.player.stop()
-        if (stageOpen) {
-            stageOpen = false
-            runCatching { navigator.restoreWindowContainer("YqMainWindow") }
-            scope.launch(Dispatchers.Main.immediate) {
-                runCatching { navigator.closeStage() }
-            }
-        }
     }
 
     fun openPlayer(
@@ -243,6 +237,7 @@ internal fun AppRoot(
         startPositionSec: Int? = null,
         autoSubtitleQuery: String? = null,
         sourceIndex: Int = -1,
+        sourceMediaGuid: String = "",
         previewOffline: Boolean = false,
     ) {
         if (itemGuid.isBlank()) return
@@ -251,6 +246,7 @@ internal fun AppRoot(
         model.player.play(
             itemGuid = itemGuid,
             sourceIndex = sourceIndex,
+            sourceMediaGuid = sourceMediaGuid,
             startPositionSec = startPositionSec,
             autoSubtitleQuery = autoSubtitleQuery,
             previewOffline = previewOffline,
@@ -258,19 +254,24 @@ internal fun AppRoot(
         )
     }
 
-    // Flat formats play in the Planar window unless Cinema Mode is toggled on.
-    // VR180 / VR360 always open the Full-Space Stage; toggling moves the same
-    // CypressMediaPlayer between window and Stage while keeping playback position.
+    // PICO can only restore a minimized window while its Stage is still open.
+    // A late restore is rejected and can strand the viewer on the system desktop.
+    suspend fun restoreAndCloseStage() {
+        if (!model.player.stageWasLost()) {
+            runCatching { navigator.restoreWindowContainer("YqMainWindow") }
+            runCatching { navigator.closeStage() }
+        }
+        stageOpen = false
+    }
+
+    // Both cinema and native VR use this single navigation owner.
     LaunchedEffect(
         playerRequested,
         playerShell.hasPlan,
         playerShell.shouldUseStage,
     ) {
         if (!playerRequested) {
-            if (stageOpen) {
-                stageOpen = false
-                runCatching { navigator.closeStage() }
-            }
+            if (stageOpen) restoreAndCloseStage()
             return@LaunchedEffect
         }
         if (!playerShell.hasPlan) return@LaunchedEffect
@@ -279,6 +280,7 @@ internal fun AppRoot(
             stageToWindow = false
             stageOpen = true
             val result = runCatching { navigator.openStage(PLAYER_STAGE_ID, StageStyle.Full) }
+            ensureActive() // A cancelled open must not stop a newer session.
             if (result.getOrNull() !is OpenStageResult.Allowed) {
                 if (model.player.state.value.cinemaMode) {
                     stageToWindow = true
@@ -293,42 +295,49 @@ internal fun AppRoot(
             }
         } else if (!useStage && stageOpen) {
             stageToWindow = true
-            stageOpen = false
             model.player.detachStage()
-            runCatching { navigator.closeStage() }
+            restoreAndCloseStage()
         }
     }
 
-    // Leaving the immersive Stage must always bring the browse window back and
-    // land on Home. The window can already be minimized when the Stage opens a
-    // second time, so restore it unconditionally instead of tracking ownership.
+    // A Stage can be removed by the OS as well as by the user's exit action.
+    // Never start an Activity after system removal.
     LaunchedEffect(stageOpen) {
-        if (stageWasOpen && !stageOpen) {
-            val returningToWindow = stageToWindow
-            if (!returningToWindow) {
-                playerRequested = false
-                backStack.clear()
-                backStack.add(AppScreen.Home)
-            }
-            stageToWindow = false
-            runCatching { navigator.restoreWindowContainer("YqMainWindow") }
-            // On Space OS restoring the container can leave its Activity in the background.
-            // Bring back the existing task only when needed. Never restart the movie.
-            delay(150)
-            if (!stageOpen && !lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-                val launchIntent = activity
-                    ?.packageManager
-                    ?.getLaunchIntentForPackage(activity.packageName)
-                if (launchIntent != null) {
-                    launchIntent.addFlags(
-                        android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
-                            android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP,
-                    )
-                    runCatching { activity.startActivity(launchIntent) }
-                }
-            }
-        }
+        val leaving = stageWasOpen && !stageOpen
         stageWasOpen = stageOpen
+        if (!leaving) return@LaunchedEffect
+        val returningToWindow = stageToWindow
+        stageToWindow = false
+        // Playback overlays the current browse page. Ending it should reveal
+        // that page with its history intact, just like closing the window player.
+        if (!returningToWindow) playerRequested = false
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            // A window which stayed resumed throughout the handoff won't get ON_RESUME.
+            if (returningToWindow && playerRequested) model.player.onForeground()
+            return@LaunchedEffect
+        }
+        if (model.player.stageWasLost() || activity == null) return@LaunchedEffect
+
+        // Space OS may leave an explicitly restored window behind the home environment.
+        // Cancel the fallback if another foreground transition or playback supersedes it.
+        val epoch = foregroundEpoch
+        val generation = model.player.state.value.backendGeneration
+        delay(150)
+        val currentPlayer = model.player.state.value
+        if (stageOpen || model.player.hasStageSurface() || foregroundEpoch != epoch ||
+            playerRequested != returningToWindow || generation != currentPlayer.backendGeneration ||
+            (currentPlayer.plan != null && currentPlayer.shouldUseStage) ||
+            activity.isDestroyed || activity.isFinishing ||
+            lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) ||
+            activity.getSystemService(android.os.PowerManager::class.java)?.isInteractive == false
+        ) return@LaunchedEffect
+        val launchIntent = activity.packageManager.getLaunchIntentForPackage(activity.packageName)
+            ?: return@LaunchedEffect
+        launchIntent.addFlags(
+            android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP,
+        )
+        runCatching { activity.startActivity(launchIntent) }
     }
 
     // Return to browse window once Stage back action stops the player.
@@ -420,8 +429,8 @@ internal fun AppRoot(
                             onSelectLibrary = { homeLibraryGuid = it },
                             push = ::push,
                             pop = ::pop,
-                            openPlayer = { guid, start, sourceIndex ->
-                                openPlayer(guid, startPositionSec = start, sourceIndex = sourceIndex)
+                            openPlayer = { guid, start, index, mediaGuid ->
+                                openPlayer(guid, startPositionSec = start, sourceIndex = index, sourceMediaGuid = mediaGuid)
                             },
                             onLogout = { AppGraph.downloadManager.pauseAll(); model.player.stop() },
                             onDemo = { onDemoChange(LocalDemo(fromLibrary = true)) },

@@ -22,6 +22,7 @@ import com.yingqiao.bridge.domain.model.*
 import com.yingqiao.bridge.platform.AppGraph
 import com.yingqiao.bridge.ui.common.*
 import com.yingqiao.bridge.ui.download.SubtitleChoices
+import com.yingqiao.bridge.ui.download.OfflineHint
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Semaphore
@@ -208,7 +209,8 @@ private fun EpisodeOptions(
         if (existing != null) {
             Text("本版本${listOf(existing).cacheBadge()}，请在下载页管理或取消选择本集", color = BrowseColors.textSecondary)
         } else {
-            SubtitleChoices(source.subtitles, subs) { subs = it }
+            OfflineHint(source.offlineNotice)
+            key(draft.id) { SubtitleChoices(source.subtitles, subs) { subs = it } }
         }
     }
 }

@@ -21,10 +21,8 @@ data class AmbientLightSample(
     val bottom: ScreenLight = ScreenLight(),
 )
 
-/** Shares the renderer's tiny RGBA readback with the existing scene classifier. */
+/** Samples the screen edges from the renderer's low-resolution RGBA readback. */
 internal class AmbientLightSampler(private val width: Int, private val height: Int) {
-    val luma = FloatArray(width * height)
-    val saturation = FloatArray(width * height)
     private val left = Edge()
     private val right = Edge()
     private val top = Edge()
@@ -43,8 +41,6 @@ internal class AmbientLightSampler(private val width: Int, private val height: I
                 val g = (rgba[i * 4 + 1].toInt() and 255) / 255f
                 val b = (rgba[i * 4 + 2].toInt() and 255) / 255f
                 val peak = maxOf(r, g, b)
-                luma[i] = r * 0.2126f + g * 0.7152f + b * 0.0722f
-                saturation[i] = peak - minOf(r, g, b)
                 // Downweight letterboxing, but keep enough dark pixels to suppress isolated highlights.
                 val weight = 0.18f + 0.82f * (peak * 6f).coerceAtMost(1f)
                 left.add(r, g, b, weight, 1f - u)

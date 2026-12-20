@@ -7,9 +7,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -17,6 +15,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -31,7 +31,7 @@ import com.yingqiao.bridge.ui.theme.GlassShapeMedium
 /**
  * Shared panel building blocks.
  *
- * Every player panel (settings, subtitles, AI, episodes, sources, quality) is a stack of
+ * Each player panel is a stack of
  * sections, and each section is a run of "label — value" rows. Before this kit those rows
  * were hand-written per panel with three different type sizes (13/14/15sp) and ad-hoc
  * spacing, which is why the panels read as unrelated screens.
@@ -40,7 +40,6 @@ import com.yingqiao.bridge.ui.theme.GlassShapeMedium
  * `PanelSlider`s and chips. No panel should hand-roll a label/value row again.
  */
 
-private val PanelGap = 8.dp      // between sections
 private val RowGap = 12.dp        // between rows inside a section
 private val SectionPadding = 16.dp
 
@@ -96,12 +95,6 @@ internal fun PanelSection(
         }
         content()
     }
-}
-
-/** Spacer that separates consecutive sections without a divider line. */
-@Composable
-internal fun PanelSectionGap() {
-    Spacer(Modifier.height(PanelGap))
 }
 
 /**
@@ -180,6 +173,7 @@ internal fun PanelSelectRow(
             )
             .spatialHoverEffect()
             .clickable(onClick = onClick)
+            .semantics { if (selected) this.selected = true }
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,

@@ -1,16 +1,20 @@
 # 源码、素材与第三方组件
 
-程序代码沿用 [GNU GPL 第 3 版](LICENSE)。本仓库提供 [V1.0 固定标签](https://github.com/henryxuu/fn-bridge/tree/V1.0)和[构建说明](docs/BUILD.md)。原始版权声明与变更日期见 [NOTICE.md](NOTICE.md)。独立组件及品牌适用各自条款。
+程序代码沿用 [GNU GPL 第 3 版](LICENSE)。原始版权声明与变更日期见 [NOTICE.md](NOTICE.md)。独立组件及品牌适用各自条款。当前源码的构建步骤见[构建说明](docs/BUILD.md)。查看旧版源码及其随附组件时，请参阅 [V1.0 许可清单](https://github.com/henryxuu/fn-bridge/blob/V1.0/LICENSING.md)。
 
 | 组件 | 来源与许可 |
 |---|---|
-| EdgePad、ZipDepth | [模型来源、工具与校验](tools/depth-models.md)，保留 [EdgePad MIT](app/src/main/assets/models/edgepad/LICENSE) 和 [ZipDepth MIT](app/src/main/assets/models/zipdepth/LICENSE) |
-| DA3 Small | [Depth Anything 3](https://huggingface.co/depth-anything/DA3-SMALL)，[Qualcomm AI Hub](https://aihub.qualcomm.com/compute/models/depth_anything_v3) 导出版本，附 [Apache-2.0](app/src/main/assets/licenses/Apache-2.0.txt) |
+| AndroidX Media3 1.7.1、OkHttp 4.12.0 | 由 Gradle 解析，附 [Apache-2.0](app/src/main/assets/licenses/Apache-2.0.txt) 许可文本 |
+| PICO Spatial SDK 6.3.4 | 由 Gradle 解析，仅提供工程依赖声明。SDK、设备与服务适用各自的使用条件 |
+
+## V1.0 历史组件
+
+V1.0 随附下列超分辨率着色器。V1.0.1 已移除相关实现和着色器，保留原始署名与许可文本，便于追溯。
+
+| 组件 | 来源与许可 |
+|---|---|
 | ArtCNN C4F16 与 C4F16-DS | [ArtCNN v1.6.2](https://github.com/Artoriuz/ArtCNN/releases/tag/v1.6.2)，适配为 OpenGL ES 多阶段计算着色器，保留文件级 [MIT 版权及许可](app/src/main/assets/licenses/ArtCNN-MIT.txt) |
 | FSRCNNX x2 8-0-4-1 | [igv 1.1](https://github.com/igv/FSRCNN-TensorFlow/releases/tag/1.1)，适配为 OpenGL ES 计算和多渲染目标着色器。[原声明](app/src/main/assets/licenses/FSRCNNX-notice.txt)及 [LGPL-3.0-or-later](app/src/main/assets/licenses/LGPL-3.0.txt) |
-| ONNX Runtime Android QNN 1.29.0 | [上游](https://github.com/microsoft/onnxruntime/tree/v1.29.0)、[MIT](app/src/main/assets/licenses/ONNXRuntime-MIT.txt)及[第三方通知](app/src/main/assets/licenses/ONNXRuntime-ThirdPartyNotices.txt) |
-| Qualcomm QNN Runtime 2.52.0 | Gradle 解析的运行时适用随 AAR 提供的条款，保留[第三方通知](app/src/main/assets/licenses/QNN-NOTICE.txt) |
-| PICO Spatial SDK 6.3.4 | 由 Gradle 解析，仅提供工程依赖声明。SDK、设备与服务适用各自的使用条件 |
 
 ## Jellyfin Media3 FFmpeg Decoder
 

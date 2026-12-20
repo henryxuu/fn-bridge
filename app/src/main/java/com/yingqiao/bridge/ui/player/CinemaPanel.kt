@@ -1,8 +1,11 @@
 package com.yingqiao.bridge.ui.player
 
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -10,8 +13,16 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
@@ -28,7 +39,11 @@ import com.yingqiao.bridge.domain.model.CinemaLight
 import com.yingqiao.bridge.domain.model.CinemaRoom
 import com.yingqiao.bridge.domain.model.CinemaSeat
 import com.yingqiao.bridge.domain.model.CinemaSettings
+import com.yingqiao.bridge.ui.common.Glyphs
 import com.yingqiao.bridge.ui.theme.AppColors
+import com.yingqiao.bridge.ui.theme.GlassShapeLarge
+import com.yingqiao.bridge.ui.theme.GlassTier
+import com.yingqiao.bridge.ui.theme.glassSurface
 
 private val seats = listOf(CinemaSeat.BACK, CinemaSeat.MIDDLE, CinemaSeat.FRONT)
 
@@ -49,7 +64,11 @@ private fun Seats(choice: CinemaSeat, controller: PlayerController) {
     }
 }
 
-/** A narrow remote. All first-level actions keep their position across room and seat changes. */
+/** Only More has a second level. A selection dismisses the menu, Back pops one level. */
+internal fun cinemaBackTarget(panel: PlayerPanel, page: MorePage?): PlayerPanel =
+    if (panel == PlayerPanel.SETTINGS && page != null) PlayerPanel.SETTINGS else PlayerPanel.CONTROLS
+
+/** The menu opens above the dock in the same Stage attachment. The timeline never moves. */
 @Composable
 internal fun CinemaControls(
     state: PlayerUiState,
@@ -58,73 +77,149 @@ internal fun CinemaControls(
     onLock: () -> Unit,
     onHide: () -> Unit,
     onExit: () -> Unit,
+    onScrubbing: (Boolean) -> Unit,
+    modifier: Modifier,
 ) {
-    val choice = state.cinema
-    val plan = state.plan
-    val progress by controller.progress.collectAsStateWithLifecycle()
-    val pending = stage.requested
-    val episodes = (plan?.episodes?.size ?: 0) > 1
-    val sources = (plan?.sourceOptions?.size ?: 0) > 1 || (plan?.videoTracks?.size ?: 0) > 1
-    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.SpaceBetween) {
-        CinemaRow {
-            Heading("影院", Modifier.weight(1.3f))
-            CinemaChoice("左右换边", weight = 1.2f) { stage.rig.switchSide() }
-            CinemaChoice("收起") { onHide() }
-        }
-        CinemaRow {
-            CinemaRoom.entries.forEach { room ->
-                CinemaChoice(room.label, stage.displayed == room) { stage.select(room) }
+    var page by remember(state.panel, state.backendGeneration) { mutableStateOf<MorePage?>(null) }
+    val close = { controller.setPanel(PlayerPanel.CONTROLS) }
+    val back: () -> Unit = {
+        if (cinemaBackTarget(state.panel, page) == PlayerPanel.SETTINGS) page = null else close()
+    }
+    if (state.panel != PlayerPanel.CONTROLS && LocalOnBackPressedDispatcherOwner.current != null) {
+        BackHandler(onBack = back)
+    }
+
+    // Keep the actions within the visible area of the Stage attachment.
+    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        val layout = PlayerToolbarLayout(maxWidth, state)
+        Column(
+            modifier = Modifier.fillMaxWidth().height((CinemaDock.HEIGHT_DP - 40).dp).then(modifier),
+            verticalArrangement = Arrangement.spacedBy(DockGap, Alignment.Bottom),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            if (state.panel == PlayerPanel.CONTROLS) {
+                CinemaShortcuts(controller, stage)
+            } else {
+                val menuAlignment = when (state.panel) {
+                    PlayerPanel.CINEMA, PlayerPanel.EPISODES -> Alignment.Start
+                    else -> Alignment.End
+                }
+                Column(
+                    Modifier.weight(1f, fill = false).align(menuAlignment)
+                        .widthIn(max = 560.dp).fillMaxWidth()
+                        .glassSurface(GlassTier.Thick, GlassShapeLarge)
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (state.panel == PlayerPanel.CINEMA) {
+                        CinemaRow {
+                            Heading("影院调节", Modifier.weight(1.2f))
+                            CinemaChoice("左右换边", weight = 1.25f) { stage.rig.switchSide() }
+                            CinemaChoice("收起") {
+                                close()
+                                onHide()
+                            }
+                            CinemaChoice("完成", onClick = close)
+                        }
+                    } else {
+                        val title = when (state.panel) {
+                            PlayerPanel.SUBTITLES -> "音轨与字幕"
+                            PlayerPanel.EPISODES -> "选集"
+                            PlayerPanel.SOURCES -> "片源"
+                            else -> page?.title ?: state.plan?.title.orEmpty().ifBlank { "更多" }
+                        }
+                        PanelHeader(title, back)
+                    }
+                    key(state.panel, page) {
+                        Column(
+                            Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            when (state.panel) {
+                                PlayerPanel.CINEMA -> CinemaPanel(state, controller, stage)
+                                PlayerPanel.SUBTITLES -> SubtitleSection(controller, close)
+                                PlayerPanel.EPISODES -> EpisodeSection(controller, close)
+                                PlayerPanel.SOURCES -> SourceSection(controller, showTitle = false, close = close)
+                                PlayerPanel.SETTINGS -> MoreSection(
+                                    state, controller, layout, page, { page = it }, close,
+                                    onLock = onLock, onEndCinemaPlayback = onExit,
+                                )
+                                PlayerPanel.CONTROLS -> Unit
+                            }
+                        }
+                    }
+                }
             }
-        }
-        Seats(choice.seat, controller)
-        CinemaRow {
-            CinemaChoice("银幕调节  ${choice.widthPercent}%", weight = 1.7f, description = "银幕调节") {
-                controller.setPanel(PlayerPanel.CINEMA)
+            Column(
+                Modifier.fillMaxWidth()
+                    .glassSurface(GlassTier.Regular, GlassShapeLarge)
+                    .padding(horizontal = DockPaddingX, vertical = DockPaddingY),
+            ) {
+                ToolbarTimelineSection(controller, state.plan != null, fineSeek = true, onScrubbingChanged = onScrubbing)
+                val spacing = Arrangement.spacedBy(if (layout.compact) 2.dp else 8.dp)
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Row(Modifier.align(Alignment.CenterStart), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = spacing) {
+                        DockIconButton(Glyphs.Window, "返回窗口", size = 52.dp) {
+                            controller.setCinemaMode(false)
+                        }
+                        ToolbarActionButton("影院调节", Glyphs.Fullscreen, state.panel == PlayerPanel.CINEMA, compact = true) {
+                            controller.setPanel(PlayerPanel.CINEMA)
+                        }
+                        if (layout.episodesOnBar) {
+                            ToolbarActionButton("选集", Glyphs.Episodes, state.panel == PlayerPanel.EPISODES, compact = true) {
+                                controller.setPanel(PlayerPanel.EPISODES)
+                            }
+                        }
+                    }
+                    PlayerTransport(state, controller, layout.compact)
+                    Row(Modifier.align(Alignment.CenterEnd), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = spacing) {
+                        ToolbarActionButton("音轨与字幕", Glyphs.Subtitles, state.panel == PlayerPanel.SUBTITLES, layout.compact) {
+                            controller.setPanel(PlayerPanel.SUBTITLES)
+                        }
+                        ToolbarActionButton("更多", Glyphs.Settings, state.panel == PlayerPanel.SETTINGS, compact = true) {
+                            controller.setPanel(PlayerPanel.SETTINGS)
+                        }
+                    }
+                }
             }
-            CinemaChoice("回正") { controller.recenterCinema() }
-        }
-        Spacer(Modifier.fillMaxWidth().height(1.dp).background(AppColors.border))
-        Box(Modifier.fillMaxWidth().height(70.dp), contentAlignment = Alignment.Center) {
-            when {
-                pending != null -> CinemaLabel("正在切换到${pending.label}…")
-                stage.notice.isNotBlank() -> CinemaLabel(stage.notice)
-                else -> ToolbarTimelineSection(controller, plan != null, fineSeek = true) {}
-            }
-        }
-        CinemaRow {
-            Spacer(Modifier.weight(1f))
-            PlayerTransport(state, controller)
-            Spacer(Modifier.weight(1f))
-        }
-        if (episodes || sources || progress.canSkipIntro || progress.canSkipOutro) {
-            CinemaRow {
-                if (episodes) CinemaChoice("选集") { controller.setPanel(PlayerPanel.EPISODES) }
-                if (sources) CinemaChoice("片源") { controller.setPanel(PlayerPanel.SOURCES) }
-                if (progress.canSkipIntro) CinemaChoice("跳过片头", weight = 1.5f) { controller.skipIntro() }
-                if (progress.canSkipOutro) CinemaChoice("跳过片尾", weight = 1.5f) { controller.skipOutro() }
-            }
-        }
-        CinemaRow {
-            CinemaChoice("音轨与字幕", weight = 1.65f) { controller.setPanel(PlayerPanel.SUBTITLES) }
-            CinemaChoice("锁定") { onLock() }
-            CinemaChoice("更多") { controller.setPanel(PlayerPanel.SETTINGS) }
-        }
-        CinemaRow {
-            CinemaChoice("返回窗口") { controller.setCinemaMode(false) }
-            CinemaChoice("结束播放") { onExit() }
         }
     }
 }
 
 @Composable
-internal fun CinemaPanel(value: CinemaSettings, controller: PlayerController, stage: CinemaStage) {
-    val update = controller::configureCinema
-    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.SpaceBetween) {
-        CinemaRow {
-            Heading("银幕调节", Modifier.weight(2f))
-            CinemaChoice("完成") { controller.setPanel(PlayerPanel.CONTROLS) }
+private fun CinemaShortcuts(controller: PlayerController, stage: CinemaStage) {
+    val progress by controller.progress.collectAsStateWithLifecycle()
+    val notice = stage.requested?.let { "正在切换到${it.label}…" } ?: stage.notice
+    if (notice.isBlank() && !progress.canSkipIntro && !progress.canSkipOutro) return
+    Row(
+        Modifier.widthIn(max = 520.dp).fillMaxWidth().glassSurface(GlassTier.Regular, GlassShapeLarge)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (notice.isNotBlank()) CinemaLabel(notice) else {
+            if (progress.canSkipIntro) CinemaChoice("跳过片头") { controller.skipIntro() }
+            if (progress.canSkipOutro) CinemaChoice("跳过片尾") { controller.skipOutro() }
         }
-        CinemaLabel(stage.notice.ifBlank { "${stage.displayed.label}   ·   ${value.seat.label}   ·   ${value.seat.metres} 米" })
+    }
+}
+
+@Composable
+private fun CinemaPanel(state: PlayerUiState, controller: PlayerController, stage: CinemaStage) {
+    val value = state.cinema
+    val update = controller::configureCinema
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        CinemaRow {
+            CinemaRoom.entries.forEach { room ->
+                CinemaChoice(room.label, stage.displayed == room) { stage.select(room) }
+            }
+        }
+        val pending = stage.requested
+        CinemaLabel(if (pending != null) "正在切换到${pending.label}…" else stage.notice.ifBlank {
+            "${stage.displayed.label}   ·   ${value.seat.label}   ·   ${value.seat.metres} 米"
+        })
         Seats(value.seat, controller)
         CinemaRow {
             CinemaChoice("平面", !value.curved) { update(value.copy(curved = false)) }
@@ -136,17 +231,20 @@ internal fun CinemaPanel(value: CinemaSettings, controller: PlayerController, st
         CinemaAdjust("高度", "${value.elevation}°", value.elevation > -3, value.elevation < 15) {
             update(value.copy(elevation = value.elevation + it * 3))
         }
-        CinemaRow {
-            CinemaLabel("映光")
-            CinemaLight.entries.forEach { light ->
-                CinemaChoice(light.label, value.light == light) { update(value.copy(light = light)) }
+        if (state.supportsVideoEffects) {
+            CinemaRow {
+                CinemaLabel("映光")
+                CinemaLight.entries.forEach { light ->
+                    CinemaChoice(light.label, value.light == light) { update(value.copy(light = light)) }
+                }
             }
         }
         Spacer(Modifier.fillMaxWidth().height(1.dp).background(AppColors.border))
         CinemaRow {
             CinemaChoice("恢复默认") {
                 stage.select(CinemaRoom.DARK)
-                update(CinemaSettings())
+                val defaults = CinemaSettings()
+                update(if (state.supportsVideoEffects) defaults else defaults.copy(light = value.light))
                 controller.recenterCinema()
             }
             CinemaChoice("回正") { controller.recenterCinema() }
@@ -183,7 +281,7 @@ private fun RowScope.CinemaChoice(
 ) {
     val ink = if (chosen == true) AppColors.onAccent else AppColors.textPrimary
     Button(
-        modifier = Modifier.weight(weight).height(54.dp).semantics {
+        modifier = Modifier.weight(weight).height(48.dp).semantics {
             if (description != null && label.length == 1) contentDescription = description
             if (chosen != null) selected = chosen
         },

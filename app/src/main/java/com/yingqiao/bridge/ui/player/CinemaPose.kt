@@ -1,5 +1,6 @@
 package com.yingqiao.bridge.ui.player
 
+import com.yingqiao.bridge.domain.model.CinemaLayout
 import kotlin.math.*
 
 /** Stage coordinates. Only this visit owns the eye position and heading. */
@@ -46,12 +47,33 @@ internal data class CinemaPose(
     }
 }
 
-/** The cinema remote is a world-space side panel, including its hit target. */
+/** The dock and its menu share a fixed frame, independent of the selected seat and screen. */
 internal object CinemaDock {
-    const val RADIUS = 1.22f
-    const val WIDTH_DP = 464
-    const val HEIGHT_DP = 640
-    private const val AZIMUTH = .46251225f // 26.5 degrees, leaving the centre and bottom captions clear.
+    const val RADIUS = 1.34f
+    // Keep the entire transport row in the Stage texture's visible area.
+    const val HEIGHT_DP = 704
+    const val CAPTION_WIDTH_DP = 1080
+    private const val DEGREE = (PI / 180).toFloat()
+    private const val AZIMUTH = 27.5f * DEGREE
+    private const val MAX_EDGE = 36f * DEGREE
+
+    // Leave room for both eyes in the straight-ahead view. The outermost
+    // action was cropped on the simulator at a 45° edge, even when selectable.
+    private fun halfAngle(metresPerDp: Float): Float {
+        val captionEdge = atan2(CAPTION_WIDTH_DP * metresPerDp / 2, CinemaLayout.CAPTION_DISTANCE)
+        return (AZIMUTH - captionEdge - DEGREE).coerceIn(6f * DEGREE, MAX_EDGE - AZIMUTH)
+    }
+
+    fun widthDp(metresPerDp: Float): Int {
+        if (!metresPerDp.isFinite() || metresPerDp <= 0f) return 480
+        return (2 * RADIUS * tan(halfAngle(metresPerDp)) / metresPerDp).toInt().coerceIn(480, 840)
+    }
+
+    /** Keep compact buttons at their usual dp size on displays with a larger physical dp. */
+    fun distance(metresPerDp: Float): Float {
+        if (!metresPerDp.isFinite() || metresPerDp <= 0f) return RADIUS
+        return max(RADIUS, 240f * metresPerDp / tan(halfAngle(metresPerDp)))
+    }
 
     fun place(eye: CinemaPose, left: Boolean): CinemaPose =
         eye.level.copy(yaw = eye.yaw + if (left) AZIMUTH else -AZIMUTH)

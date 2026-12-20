@@ -25,10 +25,12 @@ import androidx.media3.datasource.HttpDataSource
 import androidx.media3.decoder.ffmpeg.FfmpegAudioRenderer
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.ForwardingRenderer
 import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.audio.AudioRendererEventListener
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
@@ -45,12 +47,8 @@ import com.yingqiao.bridge.data.remote.StreamTarget
 import com.yingqiao.bridge.data.remote.UnexpectedHlsStreamException
 import com.yingqiao.bridge.domain.model.AudioTrack
 import com.yingqiao.bridge.domain.model.SubtitleTrack
-import com.yingqiao.bridge.domain.model.SmartSrProfile
-import com.yingqiao.bridge.domain.model.DepthModel
-import com.yingqiao.bridge.domain.model.Stereo3DLevel
 import com.yingqiao.bridge.domain.model.StereoMode
 import com.yingqiao.bridge.domain.model.SubtitleSettings
-import com.yingqiao.bridge.domain.model.SuperResolutionMode
 import java.io.IOException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -70,6 +68,7 @@ internal data class PlaybackErrorInfo(
     val httpStatusCode: Int? = null,
     val errorCodeName: String = "",
     val resolvedHlsTarget: StreamTarget? = null,
+    val offlineFailure: OfflinePlaybackFailure = OfflinePlaybackFailure(),
 )
 
 @OptIn(UnstableApi::class)
@@ -89,12 +88,15 @@ internal fun classifyPlaybackException(error: PlaybackException): PlaybackErrorI
         .filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
         .firstOrNull()
     val hasIoCause = generateSequence<Throwable>(error) { it.cause }.any { it is IOException }
+    val renderer = (error as? ExoPlaybackException)?.takeIf { it.type == ExoPlaybackException.TYPE_RENDERER }
     return classifyPlaybackError(
         errorCode = error.errorCode,
         errorCodeName = error.errorCodeName,
         httpStatusCode = invalidResponse?.responseCode,
         hasIoCause = hasIoCause,
-    )
+    ).copy(offlineFailure = OfflinePlaybackFailure.media3(
+        error.errorCode, renderer?.rendererFormat?.sampleMimeType, renderer?.rendererFormatSupport,
+    ))
 }
 
 internal fun classifyPlaybackError(
@@ -153,8 +155,8 @@ internal interface Stereo2D3DPlaybackListener {
     fun onError(error: PlaybackErrorInfo) {
         onError(error.message)
     }
-    fun onTelemetry(telemetry: DepthTelemetry)
-    fun onSrTelemetry(telemetry: SrTelemetry)
+    fun onVideoDecoderChanged(name: String) {}
+    fun onAudioDecoderChanged(name: String) {}
     fun onColorPipelineChanged(description: String)
     fun onSubtitleUnavailable() {}
     fun onEmbeddedSubtitle(text: String)
@@ -165,7 +167,6 @@ internal interface Stereo2D3DPlaybackListener {
         bitmapHeight: Float,
     ) {}
     fun onAmbientLight(sample: AmbientLightSample)
-    fun onSmartSrProfile(profile: SmartSrProfile)
     fun onAudioTracksDiscovered(tracks: List<AudioTrack>, selectedIndex: Int) {}
 }
 
@@ -203,17 +204,11 @@ internal fun formatAudioCodecLabel(sampleMimeType: String?, codecs: String? = nu
 
 internal const val LOCAL_AUDIO_GUID_PREFIX = "local-audio-"
 
-/**
- * Unified 4K Cinema playback engine backed by Media3 ExoPlayer (Qualcomm SM8850P
- * hardware 10-bit HEVC/AV1/VP9/AVC decoding + in-process FFmpeg audio decoding for
- * E-AC-3/DDP5.1/AC-3/DTS/TrueHD) and [Stereo2D3DRenderer] (HDR-safe color pipeline,
- * Adreno 840 GPU 4K Super Resolution, and zero-jello real-time AI 2D-to-3D).
- */
+/** Media3 playback for flat video, native stereo and VR. */
 @OptIn(UnstableApi::class)
 internal class Stereo2D3DPlaybackEngine(
     context: Context,
     private val listener: Stereo2D3DPlaybackListener,
-    val depthModel: DepthModel = DepthModel.DEFAULT,
     private val startPaused: Boolean = false,
 ) {
     private val appContext = context.applicationContext
@@ -235,36 +230,9 @@ internal class Stereo2D3DPlaybackEngine(
     private var boundGlOutputSurface: Surface? = null
 
     private val renderer: Stereo2D3DRenderer by lazy {
-        Stereo2D3DRenderer(
-            context = appContext,
-            depthModel = depthModel,
-            onTelemetry = { telemetry ->
-                mainHandler.post {
-                    if (!released.get()) {
-                        listener.onTelemetry(telemetry)
-                    }
-                }
-            },
-            onSrTelemetry = { telemetry ->
-                mainHandler.post {
-                    if (!released.get()) {
-                        listener.onSrTelemetry(telemetry)
-                    }
-                }
-            },
-            onAmbientLight = { sample ->
-                if (!released.get()) {
-                    listener.onAmbientLight(sample)
-                }
-            },
-            onSmartSrProfile = { profile ->
-                mainHandler.post {
-                    if (!released.get()) {
-                        listener.onSmartSrProfile(profile)
-                    }
-                }
-            },
-        )
+        Stereo2D3DRenderer { sample ->
+            if (!released.get()) listener.onAmbientLight(sample)
+        }
     }
 
     private var exoPlayer: ExoPlayer? = null
@@ -273,6 +241,8 @@ internal class Stereo2D3DPlaybackEngine(
     private var embeddedSubtitleRequest = EmbeddedSubtitleRequest()
     @Volatile private var subtitleSettings = SubtitleSettings()
     private var pendingAudioTrack: Pair<Int, AudioTrack>? = null
+    private val audioRetry = OfflineAudioRetry()
+    val canRetryAudio get() = audioRetry.available
     private var debugCapturePath: String? = null
     private var debugCaptureDone = false
 
@@ -288,19 +258,14 @@ internal class Stereo2D3DPlaybackEngine(
         volume: Float,
         brightness: Float = 1.0f,
         speed: Float,
-        stereoLevel: Stereo3DLevel,
-        superResolutionMode: SuperResolutionMode,
-        preferDolbyVisionDecoder: Boolean,
         sourceColorTransferHint: String = "",
         sourceBitDepthHint: Int = 8,
-        isAnimeContentHint: Boolean = false,
         nativeStereoContent: Boolean = false,
         nativeStereoLayout: StereoMode = if (nativeStereoContent) StereoMode.SIDE_BY_SIDE else StereoMode.MONO,
         hdrBrightness: Float = 0.5f,
         videoSaturation: Float = 0.5f,
         videoContrast: Float = 0.5f,
         highNitsClip: Int = 0,
-        subtitle3DDistance: Float = 0.5f,
         directSurfaceMode: Boolean = false,
         vrFastPath: Boolean = false,
         vrClarityStrength: Float = 0f,
@@ -323,9 +288,6 @@ internal class Stereo2D3DPlaybackEngine(
                     startPositionMs = startPositionMs,
                     volume = volume,
                     speed = speed,
-                    stereoLevel = Stereo3DLevel.OFF,
-                    superResolutionMode = SuperResolutionMode.OFF,
-                    preferDolbyVisionDecoder = preferDolbyVisionDecoder,
                     sourceColorTransferHint = sourceColorTransferHint,
                     sourceBitDepthHint = sourceBitDepthHint,
                     directDataSourceFactory = directDataSourceFactory,
@@ -340,12 +302,10 @@ internal class Stereo2D3DPlaybackEngine(
         }
 
         rendererStarted.set(true)
-        renderer.superResolutionMode = if (vrFastPath) SuperResolutionMode.OFF else superResolutionMode
         renderer.vrClarityStrength = if (vrFastPath) vrClarityStrength.coerceIn(0f, 1.5f) else 0f
         renderer.videoBrightness = brightness.coerceIn(0.25f, 1.60f)
         renderer.nativeStereoContent = nativeStereoContent
         renderer.nativeStereoLayout = nativeStereoLayout
-        renderer.updateSubtitle3DDistance(subtitle3DDistance)
         renderer.updateSubtitleSettings(subtitleSettings)
         renderer.updateColorAdjustments(hdrBrightness, videoSaturation, videoContrast, highNitsClip)
         // Only treat explicit HDR transfers (PQ/HLG/Dolby) as HDR. Plain 10-bit
@@ -355,8 +315,6 @@ internal class Stereo2D3DPlaybackEngine(
             sourceColorTransferHint.contains("dolby", ignoreCase = true)
         // Enqueue EGL init FIFO-first on GL thread; start ExoPlayer on Main once ready (0ms UI block).
         renderer.startAsync(
-            initialStereoLevel = if (vrFastPath) Stereo3DLevel.OFF else stereoLevel,
-            animeHint = isAnimeContentHint,
             vrFastPath = vrFastPath,
             onReady = { inputSurface ->
                 mainHandler.post {
@@ -368,9 +326,6 @@ internal class Stereo2D3DPlaybackEngine(
                         startPositionMs = startPositionMs,
                         volume = volume,
                         speed = speed,
-                        stereoLevel = stereoLevel,
-                        superResolutionMode = superResolutionMode,
-                        preferDolbyVisionDecoder = preferDolbyVisionDecoder,
                         sourceColorTransferHint = sourceColorTransferHint,
                         sourceBitDepthHint = sourceBitDepthHint,
                         directDataSourceFactory = directDataSourceFactory,
@@ -400,9 +355,6 @@ internal class Stereo2D3DPlaybackEngine(
         startPositionMs: Long,
         volume: Float,
         speed: Float,
-        stereoLevel: Stereo3DLevel,
-        superResolutionMode: SuperResolutionMode,
-        preferDolbyVisionDecoder: Boolean,
         sourceColorTransferHint: String,
         sourceBitDepthHint: Int,
         directDataSourceFactory: DataSource.Factory?,
@@ -427,10 +379,7 @@ internal class Stereo2D3DPlaybackEngine(
         val renderersFactory = CinemaRenderersFactory(
             context = appContext,
             subtitleTimeUs = { subtitleSettings.cueTimeUs(it) },
-            // Enabling 2D conversion mid-film reuses this decoder. Configure
-            // its input surface once for mono playback, including a 2D start.
-            preserveStereoFrames = !directSurfaceMode && !vrFastPathMode && !renderer.nativeStereoContent,
-            preferDolbyVisionDecoder = preferDolbyVisionDecoder,
+            preserveSurfaceFrames = !directSurfaceMode && !vrFastPathMode && !renderer.nativeStereoContent,
             sourceColorTransferHint = sourceColorTransferHint,
             sourceBitDepthHint = sourceBitDepthHint,
             onToneMapResolved = { mode, description ->
@@ -482,6 +431,31 @@ internal class Stereo2D3DPlaybackEngine(
             .buildUpon()
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !embeddedSubtitleRequest.enabled)
             .build()
+
+        // Report the actual selected components, including changes after a decoder fallback.
+        player.addAnalyticsListener(object : AnalyticsListener {
+            override fun onVideoDecoderInitialized(
+                eventTime: AnalyticsListener.EventTime, decoderName: String,
+                initializedTimestampMs: Long, initializationDurationMs: Long,
+            ) {
+                if (!released.get()) listener.onVideoDecoderChanged(decoderName)
+            }
+
+            override fun onAudioDecoderInitialized(
+                eventTime: AnalyticsListener.EventTime, decoderName: String,
+                initializedTimestampMs: Long, initializationDurationMs: Long,
+            ) {
+                if (!released.get()) listener.onAudioDecoderChanged(decoderName)
+            }
+
+            override fun onVideoDecoderReleased(eventTime: AnalyticsListener.EventTime, decoderName: String) {
+                if (!released.get()) listener.onVideoDecoderChanged("")
+            }
+
+            override fun onAudioDecoderReleased(eventTime: AnalyticsListener.EventTime, decoderName: String) {
+                if (!released.get()) listener.onAudioDecoderChanged("")
+            }
+        })
 
         player.addListener(object : Player.Listener {
             override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -553,6 +527,10 @@ internal class Stereo2D3DPlaybackEngine(
             override fun onPlayerError(error: PlaybackException) {
                 if (released.get()) return
                 val info = classifyPlaybackException(error)
+                if (mediaUrl.startsWith("file:") &&
+                    info.offlineFailure.reason == OfflinePlaybackFailure.Reason.AUDIO) {
+                    audioRetry.onFailure(player.currentTracks, (error as? ExoPlaybackException)?.rendererFormat)
+                }
                 Log.e(
                     TAG,
                     "Cinema ExoPlayer error: ${error.errorCodeName} kind=${info.kind} http=${info.httpStatusCode}",
@@ -576,8 +554,7 @@ internal class Stereo2D3DPlaybackEngine(
         Log.i(
             TAG,
             "Cinema Engine started (directSurface=$directSurfaceMode, vrFastPath=$vrFastPathMode, " +
-                "directHttp=${directDataSourceFactory != null}, " +
-                "hls=$isHls, 3d=${stereoLevel.name}, sr=${superResolutionMode.name}) at ${startPositionMs}ms",
+                "customSource=${directDataSourceFactory != null}, hls=$isHls) at ${startPositionMs}ms",
         )
     }
 
@@ -661,18 +638,6 @@ internal class Stereo2D3DPlaybackEngine(
         debugCaptureDone = false
     }
 
-    fun updateStereoLevel(level: Stereo3DLevel, animateWipe: Boolean = true) {
-        if (!directSurfaceMode && rendererStarted.get()) {
-            renderer.updateStereoLevel(level, animateWipe)
-        }
-    }
-
-    fun updateSuperResolution(mode: SuperResolutionMode, animateWipe: Boolean = true) {
-        if (!directSurfaceMode && rendererStarted.get()) {
-            renderer.updateSuperResolution(mode, animateWipe)
-        }
-    }
-
     fun updateVideoBrightness(brightness: Float) {
         if (!directSurfaceMode && rendererStarted.get()) {
             renderer.updateVideoBrightness(brightness)
@@ -714,12 +679,6 @@ internal class Stereo2D3DPlaybackEngine(
         subtitleSettings = settings
         if (!directSurfaceMode && rendererStarted.get()) {
             renderer.updateSubtitleSettings(settings)
-        }
-    }
-
-    fun updateSubtitle3DDistance(distance: Float) {
-        if (!directSurfaceMode && rendererStarted.get()) {
-            renderer.updateSubtitle3DDistance(distance)
         }
     }
 
@@ -765,6 +724,14 @@ internal class Stereo2D3DPlaybackEngine(
                 listener.onEmbeddedSubtitle("")
             }
         }
+    }
+
+    fun retryAudio(positionMs: Long, playWhenReady: Boolean) {
+        check(!released.get() && canRetryAudio)
+        pendingAudioTrack = null
+        pendingSeekRequest = -1L
+        preparedNotified = false
+        audioRetry.retry(checkNotNull(exoPlayer), positionMs, playWhenReady)
     }
 
     fun selectAudioTrack(index: Int, track: AudioTrack) {
@@ -885,9 +852,6 @@ internal class Stereo2D3DPlaybackEngine(
     }
 
     fun seekTo(positionMs: Long, request: Long) {
-        if (!directSurfaceMode && rendererStarted.get()) {
-            renderer.onSeekOrCut()
-        }
         mainHandler.post {
             if (!released.get()) {
                 val player = exoPlayer ?: return@post
@@ -973,15 +937,14 @@ internal class Stereo2D3DPlaybackEngine(
      * 1. Enables FFmpeg audio extension (EXTENSION_RENDERER_MODE_ON) so E-AC-3 / DDP 5.1 /
      *    Atmos / AC-3 / DTS / TrueHD play seamlessly without NAS transcoding.
      * 2. Routes Dolby Vision Profile 8.1/8.4 streams through hardware 10-bit HEVC Main10
-     *    base layer (unless explicit DV passthrough is enabled) to prevent OES RPU highlight errors.
+     *    base layer to prevent OES RPU highlight errors.
      * 3. Uses [HdrSafeMediaCodecVideoRenderer] to coordinate Qualcomm 10-bit hardware SDR
      *    tone-mapping vs GPU BT.2390/ACES tone-mapping with zero double-mapping and zero black dots.
      */
     private class CinemaRenderersFactory(
         context: Context,
         private val subtitleTimeUs: (Long) -> Long,
-        private val preserveStereoFrames: Boolean,
-        private val preferDolbyVisionDecoder: Boolean,
+        private val preserveSurfaceFrames: Boolean,
         private val sourceColorTransferHint: String,
         private val sourceBitDepthHint: Int,
         private val onToneMapResolved: (ToneMapMode, String) -> Unit,
@@ -991,9 +954,7 @@ internal class Stereo2D3DPlaybackEngine(
             setEnableDecoderFallback(true)
             setMediaCodecSelector(
                 MediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
-                    if (mimeType.equals(MimeTypes.VIDEO_DOLBY_VISION, ignoreCase = true) &&
-                        !preferDolbyVisionDecoder
-                    ) {
+                    if (mimeType.equals(MimeTypes.VIDEO_DOLBY_VISION, ignoreCase = true)) {
                         val hevcDecoders = MediaCodecSelector.DEFAULT.getDecoderInfos(
                             MimeTypes.VIDEO_H265,
                             requiresSecureDecoder,
@@ -1084,7 +1045,7 @@ internal class Stereo2D3DPlaybackEngine(
             out.add(
                 HdrSafeMediaCodecVideoRenderer(
                     context = context,
-                    preserveStereoFrames = preserveStereoFrames,
+                    preserveSurfaceFrames = preserveSurfaceFrames,
                     codecAdapterFactory = codecAdapterFactory,
                     mediaCodecSelector = mediaCodecSelector,
                     allowedJoiningTimeMs = allowedVideoJoiningTimeMs,
@@ -1101,7 +1062,7 @@ internal class Stereo2D3DPlaybackEngine(
 
     private class HdrSafeMediaCodecVideoRenderer(
         context: Context,
-        private val preserveStereoFrames: Boolean,
+        private val preserveSurfaceFrames: Boolean,
         codecAdapterFactory: MediaCodecAdapter.Factory,
         mediaCodecSelector: MediaCodecSelector,
         allowedJoiningTimeMs: Long,
@@ -1142,10 +1103,8 @@ internal class Stereo2D3DPlaybackEngine(
             )
             // Keep Qualcomm VPU at real-time priority for smooth 60fps 8K VR180/4K pacing.
             mediaFormat.setInteger(MediaFormat.KEY_PRIORITY, 0)
-            // The stereo renderer owns the timestamp queue. Keep consecutive
-            // decoded frames available to its SurfaceTexture even if the GL
-            // thread is still presenting the previous frame.
-            if (preserveStereoFrames) {
+            // Preserve the existing frame delivery policy for the flat GL output surface.
+            if (preserveSurfaceFrames) {
                 mediaFormat.setInteger(MediaFormat.KEY_ALLOW_FRAME_DROP, 0)
             }
             val transfer = format.colorInfo?.colorTransfer ?: Format.NO_VALUE

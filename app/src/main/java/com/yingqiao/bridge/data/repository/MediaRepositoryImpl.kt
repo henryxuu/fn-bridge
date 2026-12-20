@@ -1,13 +1,14 @@
 package com.yingqiao.bridge.data.repository
 
 import android.util.Log
+import com.yingqiao.bridge.data.download.OfflineCompatibility
+import com.yingqiao.bridge.data.download.cacheable
 import com.yingqiao.bridge.data.remote.FntvApi
 import com.yingqiao.bridge.data.remote.FntvHttp
 import com.yingqiao.bridge.domain.model.AudioTrack
 import com.yingqiao.bridge.domain.model.Episode
 import com.yingqiao.bridge.domain.model.ItemListPage
 import com.yingqiao.bridge.domain.model.Credit
-import com.yingqiao.bridge.domain.model.DecoderMode
 import com.yingqiao.bridge.domain.model.MediaItem
 import com.yingqiao.bridge.domain.model.MediaLibrary
 import com.yingqiao.bridge.domain.model.MediaSourceOption
@@ -20,9 +21,11 @@ import com.yingqiao.bridge.domain.model.Season
 import com.yingqiao.bridge.domain.model.StereoMode
 import com.yingqiao.bridge.domain.model.StreamFileInfo
 import com.yingqiao.bridge.domain.model.StreamInfo
+import com.yingqiao.bridge.domain.model.SubtitleTrack
 import com.yingqiao.bridge.domain.model.VideoFormat
 import com.yingqiao.bridge.domain.model.VideoTrack
 import com.yingqiao.bridge.domain.model.VrProjectionType
+import com.yingqiao.bridge.domain.usecase.playbackStartMs
 import com.yingqiao.bridge.platform.DeviceCodecCapabilities
 import com.yingqiao.bridge.ui.common.formatBitrate
 import com.yingqiao.bridge.ui.common.formatFileSize
@@ -110,15 +113,16 @@ class MediaRepositoryImpl(
 
     override suspend fun streamSources(itemGuid: String): List<MediaSourceOption> {
         val streamList = runCatching { api().getStreamList(itemGuid) }.getOrNull() ?: return emptyList()
-        return MediaSourceCatalog.buildSourceOptions(streamList.videoStreams, streamList.files).map { option ->
-            fun matches(id: String) = id == option.mediaGuid || (id.isBlank() && streamList.files.size == 1)
-            val file = streamList.files.find { matches(it.guid) }
-            option.copy(
-                bitDepth = streamList.videoStreams.getOrNull(option.index)?.bitDepth ?: 0,
+        return MediaSourceCatalog.buildSourceOptions(streamList.fileVideos, streamList.files).map { option ->
+            fun matches(id: String) = if (id.isBlank()) streamList.singleFile else id == option.mediaGuid
+            val file = streamList.files.forSource(option.mediaGuid, streamList.singleFile)
+            val source = option.copy(
                 created = file?.created ?: 0, added = file?.added ?: 0,
                 audio = streamList.audioStreams.filter { matches(it.mediaGuid) },
                 subtitles = streamList.subtitleStreams.filter { matches(it.mediaGuid) },
             )
+            // Both detail and episode pickers load here on IO, before enabling confirmation.
+            if (source.cacheable()) source.copy(offlineNotice = OfflineCompatibility.check(source)) else source
         }
     }
 
@@ -137,81 +141,67 @@ class MediaRepositoryImpl(
         itemGuid: String,
         sourceIndex: Int,
         preferredFormat: VideoFormat,
-        forceHevcToH264: Boolean,
-        forceSdr: Boolean,
         subtitleGuid: String,
         audioGuid: String,
-        decoderMode: DecoderMode,
-        dolbyVision: Boolean,
         autoSubtitle: Boolean,
         forceCompatibleTranscode: Boolean,
         startTimestampSec: Int,
-        useNasLocal: Boolean,
         preferredQuality: PlaybackQualityOption?,
+        sourceMediaGuid: String,
     ): PlaybackPlan {
         authRepository.routes.prepareForMedia()
         val base = api()
         var api = authRepository.routes.preferred(base)
         val account = authRepository.currentAccount() ?: throw IllegalStateException("尚未登录")
-        val playInfo = api.getPlayInfo(itemGuid) ?: run {
+        val playInfo = api.getPlayInfo(itemGuid, sourceMediaGuid) ?: run {
             if (api === base || base !== authRepository.currentApi()) throw IllegalStateException("无法获取播放信息")
             authRepository.routes.failed(api)
             api = base
-            base.getPlayInfo(itemGuid) ?: throw IllegalStateException("无法获取播放信息")
+            base.getPlayInfo(itemGuid, sourceMediaGuid) ?: throw IllegalStateException("无法获取播放信息")
         }
         val streamList = api.getStreamList(playInfo.guid.ifBlank { itemGuid })
-        val rawVideoTracks = streamList.videoStreams
+        val rawVideoTracks = streamList.fileVideos
         val catalogOptions = MediaSourceCatalog.buildSourceOptions(rawVideoTracks, streamList.files)
-        val (videoTracks, selectedIndex, streamInfo) = if (rawVideoTracks.isNotEmpty()) {
-            val idx = if (sourceIndex in rawVideoTracks.indices) {
-                sourceIndex
-            } else {
-                MediaSourceCatalog.pickDefaultSourceIndex(catalogOptions).coerceIn(0, rawVideoTracks.lastIndex)
-            }
-            val chosen = rawVideoTracks[idx]
-            val info = api.getStream(chosen.mediaGuid, account.account)
-                ?: throw IllegalStateException("无法获取媒体流地址")
-            Triple(rawVideoTracks, idx, info)
-        } else {
-            // Unprobed STRM items can have an empty video_streams list while still
-            // carrying a playable media_guid on play/info or stream/list.files.
-            val fallbackMediaGuid = playInfo.mediaGuid.ifBlank {
-                streamList.files.firstOrNull { it.guid.isNotBlank() }?.guid.orEmpty()
-            }
-            if (fallbackMediaGuid.isBlank()) {
-                throw IllegalStateException("该媒体没有可播放的视频流")
-            }
-            Log.i("FntvPlayer", "video_streams empty; resolving via fallback")
-            val info = api.getStream(fallbackMediaGuid, account.account)
-                ?: throw IllegalStateException("无法获取媒体流地址")
-            val synthesized = info.videoStream?.let { track ->
-                if (track.mediaGuid.isBlank()) track.copy(mediaGuid = fallbackMediaGuid) else track
-            } ?: VideoTrack(
-                guid = playInfo.videoGuid,
-                mediaGuid = fallbackMediaGuid,
-                title = playInfo.item?.title.orEmpty(),
-                durationSec = playInfo.durationSec,
-            )
-            Triple(listOf(synthesized), 0, info)
+        // History is only a last resort for an empty server response. It must not
+        // reintroduce a removed file or an unrelated attachment from a nonempty list.
+        check(catalogOptions.isNotEmpty() || (streamList.files.isEmpty() && streamList.videoStreams.isEmpty())) {
+            "该媒体没有可播放的视频流"
         }
+        val choice = MediaSourceCatalog.playbackSource(
+            catalogOptions, sourceIndex, sourceMediaGuid, rawVideoTracks.isEmpty(), playInfo.mediaGuid,
+        )
+        val selectedIndex = choice.index
+        val streamInfo = api.getStream(choice.mediaGuid, account.account)
+            ?: throw IllegalStateException("无法获取媒体流地址")
+        check(!streamList.identifiesOtherFile(choice.mediaGuid, streamInfo)) {
+            "返回的片源与所选文件不一致，请返回详情页重新选择"
+        }
+        val videoTracks = MediaSourceCatalog.playbackTracks(
+            catalogOptions, rawVideoTracks, choice, streamInfo.videoStream, playInfo,
+        )
         val selected = videoTracks[selectedIndex]
         val resolvedSourceOptions = if (catalogOptions.isNotEmpty()) {
             catalogOptions
         } else {
-            MediaSourceCatalog.buildSourceOptions(videoTracks, listOfNotNull(streamInfo.fileStream))
+            // A per-file response must not introduce a second choice absent from the catalog.
+            val file = streamInfo.fileStream?.takeIf { it.guid.isBlank() || it.guid == choice.mediaGuid }
+            MediaSourceCatalog.buildSourceOptions(videoTracks, listOfNotNull(file))
         }
-        val selectedSourceFile = streamList.files.firstOrNull { it.guid == selected.mediaGuid }
-            ?: streamList.files.getOrNull(selectedIndex)
+        val selectedSourceFile = streamList.files.forSource(selected.mediaGuid, streamList.singleFile)
         val qualityOptions = MediaSourceCatalog.buildQualityOptions(selected, streamInfo)
         val requestedQuality = preferredQuality
             ?.takeUnless { it.isOriginal }
             ?.let { chosen ->
                 qualityOptions.firstOrNull { it.id == chosen.id } ?: chosen
             }
-        val resolvedSubtitleTracks = streamList.subtitleStreams.ifEmpty { streamInfo.subtitleStreams }
+        val singleSource = streamList.singleFile
+        val resolvedSubtitleTracks = resolveSubtitleTracksForVersion(
+            streamList.subtitleStreams, streamInfo.subtitleStreams, selected.mediaGuid, singleSource,
+        )
         // Reuse the NAS-remembered subtitle when autoSubtitle is active, but prefer
         // text subtitles so we never silently force NAS transcoding for a bitmap track.
-        val preferredSubtitleGuid = subtitleGuid.ifBlank {
+        val explicitSelectedSubtitle = resolvedSubtitleTracks.firstOrNull { it.guid == subtitleGuid && subtitleGuid.isNotBlank() }
+        val preferredSubtitleGuid = explicitSelectedSubtitle?.guid ?: run {
             if (!autoSubtitle) {
                 ""
             } else {
@@ -227,10 +217,10 @@ class MediaRepositoryImpl(
         val (baseDirectTarget, directFallback) = api.makeStreamTargets(
             mediaGuid = selected.mediaGuid,
             stream = streamInfo,
-            files = listOfNotNull(selectedSourceFile) + streamList.files,
-            useNasLocal = useNasLocal,
+            files = listOfNotNull(selectedSourceFile),
+            useNasLocal = false,
         )
-        val directTarget = if (requestedQuality?.directLinkUrl != null && !useNasLocal) {
+        val directTarget = if (requestedQuality?.directLinkUrl != null) {
             baseDirectTarget.copy(
                 url = api.absoluteUrl(requestedQuality.directLinkUrl),
                 isCloudDirect = true,
@@ -243,7 +233,7 @@ class MediaRepositoryImpl(
         Log.i(
             "FntvPlayer",
             "stream route cloudDirect=${directTarget.isCloudDirect} cloudType=${directTarget.cloudType} " +
-                "useNasLocal=$useNasLocal hls=${directTarget.isHlsStream} " +
+                "hls=${directTarget.isHlsStream} " +
                 "source=$selectedIndex/${videoTracks.size} quality=${requestedQuality?.id ?: PlaybackQualityOption.ORIGINAL_ID} " +
                 "directLinks=${streamInfo.directLinks.size} " +
                 "firstDirect=${firstDirect?.url?.takeIf { it.isNotBlank() }?.let { FntvApi.redactUrlForLog(it) } ?: "empty"} " +
@@ -253,9 +243,16 @@ class MediaRepositoryImpl(
         )
 
         val fileNameHint = directTarget.fileName.ifBlank { playInfo.item?.fileName.orEmpty() }
+        // A stream URL may use a name from a different version. Only infer layout from this file.
+        val effectiveFileName = VideoFormatResolver.sourceName(
+            mediaGuid = selected.mediaGuid,
+            stream = streamInfo.fileStream,
+            listed = selectedSourceFile,
+            fallback = if (singleSource) playInfo.item?.fileName.orEmpty() else "",
+        )
         val resolvedFormatPreview = VideoFormatResolver.resolve(
             preferred = preferredFormat,
-            fileName = fileNameHint,
+            fileName = effectiveFileName,
             width = selected.width,
             height = selected.height,
             codecName = selected.codecName,
@@ -278,9 +275,6 @@ class MediaRepositoryImpl(
             height = selected.height,
         )
         val codec = selected.codecName.lowercase()
-        val isHevc = codec.contains("hevc") ||
-            codec.contains("h265") ||
-            codec.contains("h.265")
         val isH264 = codec.contains("h264") ||
             codec.contains("h.264") ||
             codec.contains("avc")
@@ -291,12 +285,9 @@ class MediaRepositoryImpl(
             selected.bitDepth > 8 ||
                 selected.profile.contains("10", ignoreCase = true)
         )
-        val isDolbyVision = selected.dvProfile > 0
         // DV Profile 5 has no HDR10 base layer (proprietary IPTPQc2); Profile 8.1/8.4/7
         // contain a standard 10-bit HEVC HDR10 base layer and play directly at 4K lossless.
         val isDolbyVisionProfile5 = selected.dvProfile == 5
-        val explicitSelectedSubtitle = subtitleGuid.takeIf { it.isNotBlank() }
-            ?.let { guid -> resolvedSubtitleTracks.firstOrNull { it.guid == guid } }
         // ExoPlayer decodes and renders PGS bitmap subtitles natively; only
         // CypressMediaPlayer needs server-side bitmap burn-in.
         val needsBitmapBurnIn = usesCypressBackend && explicitSelectedSubtitle?.isBitmap == true
@@ -305,6 +296,7 @@ class MediaRepositoryImpl(
             streamListAudio = streamList.audioStreams,
             streamInfoAudio = streamInfo.audioStreams,
             selectedMediaGuid = selected.mediaGuid,
+            singleSource = singleSource,
         )
         val selectedAudio = audioGuid.takeIf { it.isNotBlank() }
             ?.let { guid -> resolvedAudioTracks.firstOrNull { it.guid == guid } }
@@ -322,12 +314,8 @@ class MediaRepositoryImpl(
         val needsCompatibleStream = explicitTranscodeQuality != null ||
             forceCompatibleTranscode ||
             isH264Hi10P ||
-            // Software mode must never force HDR/DV/HEVC 10-bit through the
-            // NAS transcoder: ExoPlayer still uses hardware HEVC for these.
-            (decoderMode == DecoderMode.SOFTWARE && !hdrSource && !isHevc) ||
-            (forceHevcToH264 && isHevc) ||
             exceedsHardwareDecoder ||
-            (isDolbyVisionProfile5 && !dolbyVision) ||
+            isDolbyVisionProfile5 ||
             needsBitmapBurnIn
 
         Log.i(
@@ -336,25 +324,22 @@ class MediaRepositoryImpl(
                 "codec=${selected.codecName} profile=${selected.profile} bit=${selected.bitDepth} " +
                 "bps=${selected.bitrate} range=${selected.colorRangeType} " +
                 "transfer=${selected.colorTransfer} dv=${selected.dvProfile} hdr=$hdrSource hi10p=$isH264Hi10P " +
-                "forced=$forceCompatibleTranscode sw=${decoderMode == DecoderMode.SOFTWARE} " +
-                "forceH264=$forceHevcToH264 exceedsHw=$exceedsHardwareDecoder " +
+                "forced=$forceCompatibleTranscode exceedsHw=$exceedsHardwareDecoder " +
                 "bitmapSub=$needsBitmapBurnIn cypress=$usesCypressBackend",
         )
 
         var target = directTarget
-        var fallbackTarget = directFallback
+        var fallbackTarget = directTarget.compatibleFallback(directFallback)
         var compatiblePlayLink: String? = null
         var isTranscoding = false
         var transcodeResolution = ""
         var transcodeBitrate = 0L
         if (needsCompatibleStream) {
             val want4k = selected.width >= 2560 || selected.height >= 1440 ||
-                fileNameHint.contains("vr", true) ||
-                fileNameHint.contains("180", true) ||
-                fileNameHint.contains("360", true)
+                resolvedFormatPreview.projection != ProjectionMode.FLAT
             val mustForceReencode = isH264Hi10P ||
                 forceCompatibleTranscode ||
-                (isDolbyVisionProfile5 && !dolbyVision) ||
+                isDolbyVisionProfile5 ||
                 needsBitmapBurnIn
             val validQualities = streamInfo.qualities
                 .filter { it.resolution.isNotBlank() && it.bitrate > 0 }
@@ -411,12 +396,14 @@ class MediaRepositoryImpl(
                     videoEncoder = "h264",
                     resolution = requestedResolution,
                     bitrate = requestedBitrate,
-                    startTimestamp = startTimestampSec.coerceAtLeast(0),
+                    startTimestamp = if (startTimestampSec == MediaRepository.RESUME_FROM_HISTORY) {
+                        (playbackStartMs(playInfo.tsSec * 1000L, playInfo.durationSec, replacing = false) / 1000L).toInt()
+                    } else startTimestampSec.coerceAtLeast(0),
                     audioEncoder = "aac",
                     audioGuid = audio?.guid.orEmpty(),
                     subtitleGuid = preferredSubtitleGuid,
                     channels = 2,
-                    forcedSdr = if (isDolbyVisionProfile5 || isH264Hi10P) true else if (isDolbyVision) !dolbyVision else forceSdr,
+                    forcedSdr = true,
                 )
             }.onFailure { Log.w("FntvPlayer", "transcode request failed", it) }.getOrNull()
             val playLink = playLinkOutcome?.playLink
@@ -439,7 +426,9 @@ class MediaRepositoryImpl(
                     isCloudDirect = false,
                     isHls = true,
                 )
-                fallbackTarget = directFallback ?: directTarget
+                // A play_link belongs to this transcode session. Let HTTP 410 reach
+                // Media3 so the controller can renew it at the current position.
+                fallbackTarget = null
                 Log.i(
                     "FntvPlayer",
                     "compatible transcode resolution=$requestedResolution bitrate=$requestedBitrate (hi10p=$isH264Hi10P)",
@@ -461,7 +450,7 @@ class MediaRepositoryImpl(
                         fileExt in UNSUPPORTED_DIRECT_CONTAINERS ->
                             "当前文件 ${fileNameHint.ifBlank { fileExt.uppercase() }} 为 ${fileExt.uppercase()} 封装格式，播放器不支持直出，且飞牛服务端转码失败$codeDetail"
                         directTarget.isCloudDirect ->
-                            "直连与兼容转码均不可用$codeDetail，请在高级设置中尝试切换 NAS 代理模式"
+                            "直连和飞牛转码均未成功$codeDetail，请检查原文件是否可访问，或换一个片源"
                         else ->
                             "无法直接播放该媒体，且飞牛服务端转码失败$codeDetail"
                     }
@@ -502,9 +491,9 @@ class MediaRepositoryImpl(
             ),
         )
         val currentIndex = 0
-        val effectiveFileName = target.fileName.ifBlank { currentMedia?.fileName.orEmpty() }
+        // Always retain the detected layout so selecting Auto can undo a manual override.
         val format = VideoFormatResolver.resolve(
-            preferred = preferredFormat,
+            preferred = VideoFormat.AUTO,
             fileName = effectiveFileName,
             width = selected.width,
             height = selected.height,
@@ -531,7 +520,7 @@ class MediaRepositoryImpl(
         }
         return PlaybackPlan(
             itemGuid = playInfo.guid.ifBlank { itemGuid },
-            playInfo = playInfo,
+            playInfo = playInfo.forPlaybackFile(selected.mediaGuid),
             videoTracks = videoTracks,
             audioTracks = resolvedAudioTracks,
             selectedAudioGuid = selectedAudio?.guid.orEmpty(),
@@ -562,12 +551,6 @@ class MediaRepositoryImpl(
             isTranscoding = isTranscoding,
             transcodeResolution = transcodeResolution,
             transcodeBitrate = transcodeBitrate,
-            isAnimeContentHint = AnimeContentClassifier.isLikelyAnime(
-                ancestorName = currentMedia?.ancestorName.orEmpty(),
-                ancestorCategory = currentMedia?.ancestorCategory.orEmpty(),
-                title = title,
-                fileName = effectiveFileName,
-            ),
             vrProjection = vrProjection,
             sourceOptions = resolvedSourceOptions,
             qualityOptions = qualityOptions,
@@ -663,6 +646,46 @@ class MediaRepositoryImpl(
 }
 
 object VideoFormatResolver {
+    internal fun isMultiView(fileName: String, codecName: String): Boolean =
+        listOf(baseName(fileName), codecName.lowercase()).any {
+            it.contains("mvhevc") || it.contains("mv-hevc") || it.contains("multiview")
+        }
+
+    private const val LR = "lr|sbs|hsbs|fsbs"
+    private const val TB = "ou|hou|fou|tb|htb|tab|htab"
+    private const val PANORAMA = "pano|panorama|panoramic|equirect|equirectangular"
+    private fun token(pattern: String) = Regex("(?:^|[^a-z0-9])(?:$pattern)(?=$|[^a-z0-9])")
+    private val lrToken = token("(?:vr(?:180|360))?(?:$LR)")
+    private val tbToken = token("(?:vr(?:180|360))?(?:$TB)")
+    private val panorama = token(PANORAMA)
+    private val fisheye200 = token("mkx200|fisheye200|fe200|200_f")
+    private val fisheye190 = token("fisheye190|fe190|190_f")
+    private val fisheye180 = token("fisheye(?:180)?|fe180|rf52|(?:vr)?180(?:x180)?_f")
+
+    // Numbers on their own can be movie titles, episode numbers or resolutions.
+    private fun angleToken(angle: Int) = token(
+        "(?:vr|$PANORAMA|全景)[-_. ]*$angle(?:$LR|$TB)?|" +
+            "$angle[-_. ]*(?:vr|$PANORAMA|全景|°|度|deg|degrees?)|" +
+            "(?:$LR|$TB)[-_. ]+$angle|$angle[-_. ]+(?:$LR|$TB)",
+    )
+    private val vr180 = angleToken(180)
+    private val vr360 = angleToken(360)
+
+    internal fun sourceName(
+        mediaGuid: String,
+        stream: StreamFileInfo?,
+        listed: StreamFileInfo?,
+        fallback: String,
+    ): String {
+        val files = listOfNotNull(stream, listed).filter { it.guid.isBlank() || it.guid == mediaGuid }
+        return files.firstOrNull { it.fileName.isNotBlank() }?.fileName
+            ?: files.firstOrNull { it.path.isNotBlank() }?.path
+            ?: fallback
+    }
+
+    private fun baseName(fileName: String) = fileName.substringBefore('?').substringBefore('#')
+        .substringAfterLast('/').substringAfterLast('\\').lowercase()
+
     fun resolve(
         preferred: VideoFormat,
         fileName: String,
@@ -671,17 +694,11 @@ object VideoFormatResolver {
         codecName: String,
     ): VideoFormat {
         if (preferred != VideoFormat.AUTO) return preferred
-        val name = fileName.lowercase()
-        val codec = codecName.lowercase()
-        val is360 = name.contains("360") || name.contains("vr360") || name.contains("pano") ||
-            name.contains("equirect")
-        val is180 = name.contains("180") || name.contains("vr180") ||
-            (name.contains("vr") && !is360)
-        val tbToken = Regex("(^|[^a-z0-9])(ou|hou|fou|tb|htb|tab|htab)([^a-z0-9]|$)")
-        val lrToken = Regex("(^|[^a-z0-9])(lr|sbs|hsbs|fsbs)([^a-z0-9]|$)")
+        val name = baseName(fileName)
+        val is180 = vr180.containsMatchIn(name)
+        val is360 = vr360.containsMatchIn(name)
         val stereo = when {
-            name.contains("mvhevc") || name.contains("mv-hevc") || name.contains("multiview") ||
-                codec.contains("mvhevc") || codec.contains("multiview") -> StereoMode.MULTIPLE_VIEW
+            isMultiView(name, codecName) -> StereoMode.MULTIPLE_VIEW
             lrToken.containsMatchIn(name) || name.contains("side by side") ||
                 name.contains("side-by-side") || name.contains("左右") -> StereoMode.SIDE_BY_SIDE
             tbToken.containsMatchIn(name) || name.contains("tb3d") ||
@@ -703,8 +720,10 @@ object VideoFormatResolver {
             stereo
         }
         val projection = when {
+            is180 && is360 -> ProjectionMode.FLAT
             is360 -> ProjectionMode.VR360
-            is180 -> ProjectionMode.VR180
+            is180 || lens(name) != VrProjectionType.ERP -> ProjectionMode.VR180
+            panorama.containsMatchIn(name) -> ProjectionMode.VR360
             else -> ProjectionMode.FLAT
         }
         return when (projection) {
@@ -727,54 +746,13 @@ object VideoFormatResolver {
         }
     }
 
-    fun resolveVrProjection(fileName: String): VrProjectionType {
-        val name = fileName.lowercase()
-        return when {
-            name.contains("mkx200") || name.contains("fisheye200") ||
-                name.contains("fe200") || name.contains("200_f") -> VrProjectionType.FISHEYE_200
-            name.contains("fisheye190") || name.contains("fe190") ||
-                name.contains("190_f") -> VrProjectionType.FISHEYE_190
-            name.contains("fisheye") || name.contains("rf52") ||
-                name.contains("180x180_f") || name.contains("180_f") -> VrProjectionType.FISHEYE_180
-            else -> VrProjectionType.ERP
-        }
-    }
-}
+    fun resolveVrProjection(fileName: String): VrProjectionType = lens(baseName(fileName))
 
-/**
- * Fast zero-cost metadata detector that identifies anime/animation libraries
- * and releases so Smart 4K Super Resolution locks onto Anime4K from Frame 1
- * (while real-time GPU frame structure analysis handles anime movies placed
- * inside general Movie/TV libraries).
- */
-object AnimeContentClassifier {
-    private val ANIME_TOKENS = listOf(
-        "番剧",
-        "动漫",
-        "动画",
-        "国漫",
-        "日漫",
-        "新番",
-        "anime",
-        "animation",
-        "cartoon",
-        "vcb-studio",
-        "sakurato",
-        "ank-raws",
-        "snow-raws",
-        "hi10p",
-    )
-    private val ANIME_WORD_REGEX = Regex("(^|[^a-z0-9])(ova|oad|sp|bdrip.*10bit)([^a-z0-9]|$)")
-
-    fun isLikelyAnime(
-        ancestorName: String,
-        ancestorCategory: String,
-        title: String,
-        fileName: String,
-    ): Boolean {
-        val combined = "$ancestorName $ancestorCategory $title $fileName".lowercase()
-        if (ANIME_TOKENS.any { combined.contains(it) }) return true
-        return ANIME_WORD_REGEX.containsMatchIn(fileName.lowercase())
+    private fun lens(name: String) = when {
+        fisheye200.containsMatchIn(name) -> VrProjectionType.FISHEYE_200
+        fisheye190.containsMatchIn(name) -> VrProjectionType.FISHEYE_190
+        fisheye180.containsMatchIn(name) -> VrProjectionType.FISHEYE_180
+        else -> VrProjectionType.ERP
     }
 }
 
@@ -784,53 +762,54 @@ object AnimeContentClassifier {
  */
 object MediaSourceCatalog {
     private val UNSUPPORTED_CONTAINERS = setOf("rmvb", "rm", "wmv", "asf", "vob", "iso")
+    private val fileId = Regex("[a-zA-Z0-9_-]+")
+    private val videoExtensions = setOf(
+        "mp4", "m4v", "mov", "mkv", "webm", "avi", "flv", "ts", "m2ts", "mts", "mpeg", "mpg",
+        "m2v", "3gp", "ogv", "wmv", "rmvb", "rm", "asf", "vob", "strm", "m3u8",
+    )
 
     fun buildSourceOptions(
         videoTracks: List<VideoTrack>,
         files: List<StreamFileInfo>,
     ): List<MediaSourceOption> {
-        val raw = if (videoTracks.isNotEmpty()) {
-            videoTracks.mapIndexed { index, track ->
-                val file = files.firstOrNull { it.guid.isNotBlank() && it.guid == track.mediaGuid }
-                    ?: files.getOrNull(index)
-                val fileName = file?.fileName?.takeIf { it.isNotBlank() }
-                    ?: file?.path?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
-                    ?: track.title
-                val baseLabel = formatSourceBaseLabel(track, fileName)
-                MediaSourceOption(
-                    index = index,
-                    mediaGuid = track.mediaGuid.ifBlank { file?.guid.orEmpty() },
-                    videoGuid = track.guid,
-                    label = baseLabel,
-                    resolutionType = track.resolutionType,
-                    colorRangeType = track.colorRangeType,
-                    codecName = track.codecName,
-                    width = track.width,
-                    height = track.height,
-                    bitrate = track.bitrate,
-                    dvProfile = track.dvProfile,
-                    fileName = fileName,
-                    filePath = file?.path.orEmpty().ifBlank { fileName },
-                    fileSize = file?.size ?: 0L,
-                    canPlay = file?.canPlay ?: true,
-                    playError = file?.playError.orEmpty(),
-                )
-            }
-        } else {
-            files.mapIndexed { index, file ->
-                val fileName = file.fileName.ifBlank { file.path.substringAfterLast('/') }
-                val baseLabel = formatSourceBaseLabel(VideoTrack(guid = "", mediaGuid = file.guid), fileName)
-                MediaSourceOption(
-                    index = index,
-                    mediaGuid = file.guid,
-                    label = baseLabel,
-                    fileName = fileName,
-                    filePath = file.path.ifBlank { fileName },
-                    fileSize = file.size,
-                    canPlay = file.canPlay,
-                    playError = file.playError,
-                )
-            }
+        // fnOS may have probed only some versions. Keep all known tracks first,
+        // then append distinct video files without borrowing another file's metadata.
+        val known = videoTracks.filter { it.mediaGuid.matches(fileId) }.distinctBy { it.mediaGuid }
+        val knownIds = known.mapTo(mutableSetOf()) { it.mediaGuid }
+        val unprobed = files.distinctBy { it.guid }.mapNotNull { file ->
+            val name = file.fileName.ifBlank { file.path }
+            if (!file.canPlay || file.playError.isNotBlank() || !file.guid.matches(fileId) ||
+                name.substringAfterLast('.', "").lowercase() !in videoExtensions || file.guid in knownIds
+            ) return@mapNotNull null
+            VideoTrack(guid = "", mediaGuid = file.guid)
+        }
+        val raw = (known + unprobed).mapIndexed { index, track ->
+            val file = files.forSource(track.mediaGuid, known.size == 1)
+            val fileName = file?.fileName?.takeIf { it.isNotBlank() }
+                ?: file?.path?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+                ?: track.title
+            val baseLabel = formatSourceBaseLabel(track, fileName)
+            MediaSourceOption(
+                index = index,
+                mediaGuid = track.mediaGuid,
+                videoGuid = track.guid,
+                label = baseLabel,
+                resolutionType = track.resolutionType,
+                colorRangeType = track.colorRangeType,
+                codecName = track.codecName,
+                width = track.width,
+                height = track.height,
+                bitrate = track.bitrate,
+                dvProfile = track.dvProfile,
+                profile = track.profile,
+                bitDepth = track.bitDepth,
+                wrapper = track.wrapper,
+                fileName = fileName,
+                filePath = file?.path.orEmpty().ifBlank { fileName },
+                fileSize = file?.size ?: 0L,
+                canPlay = file?.canPlay ?: true,
+                playError = file?.playError.orEmpty(),
+            )
         }
 
         val labelCounts = raw.groupingBy { it.label }.eachCount()
@@ -863,6 +842,52 @@ object MediaSourceCatalog {
                 .thenBy { options[it].bitrate }
                 .thenByDescending { it },
         ) ?: 0
+    }
+
+    /** A file ID remains stable if the server reorders versions between detail and playback. */
+    internal fun playbackSource(
+        options: List<MediaSourceOption>,
+        sourceIndex: Int,
+        mediaGuid: String,
+        unprobed: Boolean,
+        rememberedGuid: String,
+    ): MediaSourceOption {
+        val indexed = options.getOrNull(sourceIndex)
+        val selected = when {
+            options.isEmpty() && rememberedGuid.isNotBlank() &&
+                (mediaGuid.isBlank() || mediaGuid == rememberedGuid) ->
+                MediaSourceOption(index = 0, mediaGuid = rememberedGuid, label = "")
+            mediaGuid.isNotBlank() -> indexed?.takeIf { it.mediaGuid == mediaGuid }
+                ?: options.firstOrNull { it.mediaGuid == mediaGuid }
+                ?: error("所选片源已变更，请返回详情页重新选择")
+            indexed != null -> indexed
+            unprobed -> options.firstOrNull { it.mediaGuid.isNotBlank() && it.mediaGuid == rememberedGuid }
+                ?: options.firstOrNull { it.mediaGuid.isNotBlank() }
+            else -> options.getOrNull(pickDefaultSourceIndex(options))
+        }
+        return selected?.takeIf { it.mediaGuid.matches(fileId) } ?: error("该媒体没有可播放的视频流")
+    }
+
+    /** Unprobed STRM files have one option per file. Only the requested file has stream data. */
+    internal fun playbackTracks(
+        options: List<MediaSourceOption>,
+        listed: List<VideoTrack>,
+        choice: MediaSourceOption,
+        probed: VideoTrack?,
+        playInfo: PlayInfo,
+    ): List<VideoTrack> = options.ifEmpty { listOf(choice) }.map { option ->
+        val track = listed.firstOrNull { it.mediaGuid == option.mediaGuid }
+            ?: probed?.takeIf { option.index == choice.index && (it.mediaGuid.isBlank() || it.mediaGuid == choice.mediaGuid) }
+        when {
+            track == null -> VideoTrack(
+                guid = playInfo.videoGuid.takeIf { option.mediaGuid == playInfo.mediaGuid }.orEmpty(),
+                mediaGuid = option.mediaGuid,
+                title = option.fileName.ifBlank { playInfo.item?.title.orEmpty() },
+                durationSec = playInfo.durationSec,
+            )
+            track.mediaGuid.isBlank() -> track.copy(mediaGuid = option.mediaGuid)
+            else -> track
+        }
     }
 
     fun buildQualityOptions(
@@ -1029,21 +1054,34 @@ object MediaSourceCatalog {
     }
 }
 
+// Keep item-level resume data, but never let progress reports fall back to a different file's tracks.
+internal fun PlayInfo.forPlaybackFile(id: String): PlayInfo =
+    if (id == mediaGuid) this else copy(mediaGuid = id, videoGuid = "", audioGuid = "", subtitleGuid = "")
+
+private fun List<StreamFileInfo>.forSource(mediaGuid: String, singleSource: Boolean): StreamFileInfo? =
+    firstOrNull { mediaGuid.isNotBlank() && it.guid == mediaGuid }
+        ?: singleOrNull()?.takeIf { singleSource && it.guid.isBlank() }
+
+// The item-wide list may interleave versions. Only a file-specific /stream response
+// or a single-file item can safely supply tracks without a media_guid.
+internal fun resolveSubtitleTracksForVersion(
+    listed: List<SubtitleTrack>,
+    scoped: List<SubtitleTrack>,
+    mediaGuid: String,
+    singleSource: Boolean,
+): List<SubtitleTrack> = listed.filter { it.mediaGuid == mediaGuid || (singleSource && it.mediaGuid.isBlank()) }
+    .ifEmpty { scoped.filter { it.mediaGuid == mediaGuid || it.mediaGuid.isBlank() } }
+
 internal fun resolveAudioTracksForVersion(
     streamListAudio: List<AudioTrack>,
     streamInfoAudio: List<AudioTrack>,
     selectedMediaGuid: String,
+    singleSource: Boolean = false,
 ): List<AudioTrack> {
-    val versionFiltered = if (selectedMediaGuid.isNotBlank()) {
-        streamListAudio.filter { it.mediaGuid.isBlank() || it.mediaGuid == selectedMediaGuid }
-    } else {
-        streamListAudio
+    val listed = streamListAudio.filter {
+        it.mediaGuid == selectedMediaGuid || (singleSource && it.mediaGuid.isBlank())
     }
-    return when {
-        versionFiltered.size > streamInfoAudio.size -> versionFiltered
-        streamInfoAudio.isNotEmpty() -> streamInfoAudio
-        versionFiltered.isNotEmpty() -> versionFiltered
-        else -> streamListAudio
-    }
+    val scoped = streamInfoAudio.filter { it.mediaGuid == selectedMediaGuid || it.mediaGuid.isBlank() }
+    return if (listed.size > scoped.size) listed else scoped
 }
 

@@ -53,6 +53,11 @@ data class StreamTarget(
 ) {
     val isHlsStream: Boolean
         get() = isHls || url.contains(".m3u8", ignoreCase = true)
+
+    // The player chooses its extractor before opening the URL. Switching between
+    // an HLS playlist and a progressive file requires reopening the player.
+    internal fun compatibleFallback(candidate: StreamTarget?): StreamTarget? =
+        candidate?.takeIf { it.isHlsStream == isHlsStream }
 }
 
 class FntvApi(
@@ -390,7 +395,31 @@ class FntvApi(
         val audioStreams: List<AudioTrack> = emptyList(),
         val subtitleStreams: List<SubtitleTrack> = emptyList(),
         val files: List<StreamFileInfo> = emptyList(),
-    )
+    ) {
+        // Track order is independent of file order. Only a single file can safely
+        // supply a missing media ID. Additional unprobed files are handled by the catalog.
+        internal val fileVideos: List<VideoTrack> by lazy {
+            val seen = mutableSetOf<String>()
+            videoStreams.mapNotNull { track ->
+                val id = track.mediaGuid.ifBlank { files.singleOrNull()?.guid.orEmpty() }
+                when {
+                    id.isBlank() || !seen.add(id) -> null
+                    id == track.mediaGuid -> track
+                    else -> track.copy(mediaGuid = id)
+                }
+            }
+        }
+
+        internal val singleFile: Boolean
+            get() = files.size <= 1 && fileVideos.size <= 1 &&
+                (files.isEmpty() || fileVideos.isEmpty() || files[0].guid.isBlank() || files[0].guid == fileVideos[0].mediaGuid)
+
+        /** A stream-local ID alone need not be the library's file ID. Require corroborating evidence. */
+        internal fun identifiesOtherFile(requested: String, response: StreamInfo): Boolean {
+            val id = response.fileStream?.guid?.takeIf { it.isNotBlank() && it != requested } ?: return false
+            return response.videoStream?.mediaGuid == id && files.any { it.guid == id }
+        }
+    }
 
     suspend fun getStreamList(itemGuid: String, forDownload: Boolean = false): StreamList {
         val response = call("/v/api/v1/stream/list/$itemGuid", "GET", timeoutSeconds = if (forDownload) 8 else 30)
@@ -533,16 +562,22 @@ class FntvApi(
         files: List<StreamFileInfo>,
         useNasLocal: Boolean,
     ): Pair<StreamTarget, StreamTarget?> {
-        val fileName = stream.fileStream?.fileName?.takeIf { it.isNotBlank() }
-            ?: files.firstOrNull { it.fileName.isNotBlank() }?.fileName
-            ?: stream.fileStream?.path?.takeIf { it.isNotBlank() }
-            ?: ""
+        val listed = files.firstOrNull { it.guid == mediaGuid } ?: files.singleOrNull()?.takeIf { it.guid.isBlank() }
+        val scoped = stream.fileStream?.takeIf { listed == null || it.guid.isBlank() || it.guid == mediaGuid }
+        val fileName = scoped?.fileName?.takeIf { it.isNotBlank() }
+            ?: listed?.fileName?.takeIf { it.isNotBlank() }
+            ?: scoped?.path?.takeIf { it.isNotBlank() }
+            ?: listed?.path.orEmpty()
         val nasHeaders = linkedMapOf<String, String>()
         nasHeaders["User-Agent"] = FntvHttp.USER_AGENT
         if (token.isNotBlank()) nasHeaders["Authorization"] = token
         val cookie = buildCookieHeader()
         if (cookie.isNotBlank()) nasHeaders["Cookie"] = cookie
-        val cloudType = stream.cloudStorageInfo?.type ?: 0
+        // An unprobed STRM may have no cloud metadata, and its direct URL names the target movie.
+        val declaredType = stream.cloudStorageInfo?.type ?: 0
+        val isStrm = listOfNotNull(scoped?.fileName, scoped?.path, listed?.fileName, listed?.path)
+            .any { it.endsWith(".strm", ignoreCase = true) }
+        val cloudType = if (declaredType == 0 && isStrm) CloudStorageInfo.TYPE_STRM else declaredType
         val nasTarget = StreamTarget(
             url = "$normalizedBaseUrl/v/api/v1/media/range/$mediaGuid",
             headers = nasHeaders,
@@ -1039,6 +1074,9 @@ private fun JSONObject.bool(key: String): Boolean {
     }
 }
 
+// Older servers use integers or numeric strings. A JSON Boolean true is also a valid playable flag.
+private fun JSONObject.canPlay(): Boolean = !has("can_play") || bool("can_play") || int("can_play") != 0
+
 private fun JSONObject.obj(key: String): JSONObject? =
     if (!has(key) || isNull(key)) null else optJSONObject(key)
 
@@ -1139,7 +1177,7 @@ internal fun parseMediaItem(json: JSONObject): MediaItem {
         ancestorCategory = json.str("ancestor_category"),
         singleChildGuid = json.str("single_child_guid"),
         fileName = json.str("file_name"),
-        canPlay = json.int("can_play") != 0 || !json.has("can_play"),
+        canPlay = json.canPlay(),
         playError = json.str("play_error"),
         resolutions = resolutions,
         audioTypes = audioTypes,
@@ -1272,6 +1310,6 @@ private fun parseFile(json: JSONObject): StreamFileInfo = StreamFileInfo(
     path = json.str("path"),
     fileName = json.str("file_name").ifBlank { json.str("fileName") },
     size = json.long("size"),
-    canPlay = json.int("can_play") != 0 || !json.has("can_play"),
+    canPlay = json.canPlay(),
     playError = json.str("play_error"),
 )

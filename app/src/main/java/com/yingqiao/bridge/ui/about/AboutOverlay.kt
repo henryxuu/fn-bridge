@@ -55,9 +55,10 @@ fun AboutOverlay(onDismiss: () -> Unit) {
                 } else {
                     AboutText(stringResource(R.string.login_license_header).trim())
                     AboutText("FN Bridge 维护者于 2026-12-15 至 2026-12-16 更新了品牌、登录、媒体库、离线缓存与窗口播放，重构了沉浸影院，加入《光环之外》本机演示。")
-                    AboutText("本版源码与构建说明\nhttps://github.com/henryxuu/fn-bridge/tree/V$version")
+                    AboutText("2026-12-17 精简播放引擎和安装包，保留原生立体播放，增加本机解码器信息。历版组件的来源与许可见源码仓库的 LICENSING.md。")
+                    AboutText("项目公开源码与构建说明\nhttps://github.com/henryxuu/fn-bridge")
                     AboutText("Jellyfin Media3 FFmpeg Decoder 1.6.1+1 · GPLv3\nhttps://github.com/jellyfin/jellyfin-androidx-media/tree/v1.6.1+1")
-                    AboutText("AndroidX Media3 1.6.1、OkHttp 4.12.0、ONNX Runtime 1.29.0、Qualcomm QNN 2.52.0 和 PICO Spatial SDK 等组件适用各自的许可条款。")
+                    AboutText("AndroidX Media3 1.7.1、OkHttp 4.12.0 和 PICO Spatial SDK 等组件适用各自的许可条款。")
                     Text("GNU GPL 第 3 版", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = BrowseColors.textPrimary)
                     val license = remember {
                         runCatching { context.assets.open("licenses/GPL-3.0.txt").bufferedReader().use { it.readText() } }

@@ -1,0 +1,106 @@
+#!/bin/sh
+# FN Bridge 本机开发入口。所有路径均相对于当前工程。
+set -eu
+CDPATH='' cd -P "$(dirname "$0")"
+
+gradle_run() {
+    export GRADLE_USER_HOME="$PWD/.gradle/user-home"
+    exec ./gradlew "$@"
+}
+
+check_playback_apk() {
+    entries=$(unzip -Z1 "$1")
+    if printf '%s\n' "$entries" | grep -Ei '\.onnx$|^assets/models/(depth_anything_v3|edgepad|zipdepth)/|^lib/[^/]+/lib(Qnn|onnxruntime)|^assets/shaders/sr/|/(artcnn|fsrcnnx)[^/]*\.(frag|comp)$'; then
+        echo "$1 含已移除的深度模型、推理库或超分着色器。" >&2
+        return 1
+    fi
+    for asset in lib/arm64-v8a/libffmpegJNI.so assets/showcase/halo.mp4 assets/showcase/halo.zh.srt \
+        assets/licenses/GPL-3.0.txt; do
+        printf '%s\n' "$entries" | grep -Fxq "$asset" || {
+            echo "$1 缺少 $asset" >&2
+            return 1
+        }
+    done
+    wc -c "$1"
+}
+
+check_pico() {
+    for tool in pico-cli jq; do
+        command -v "$tool" >/dev/null 2>&1 || { echo "缺少 ${tool}。" >&2; exit 2; }
+    done
+    catalog=$(pico-cli tool list --format json)
+    release=$(printf '%s\n' "$catalog" | jq -er '
+        .data | select(.region == "cn") | .tools[]
+        | select(.toolId == "pico-release" and .status == "ready")
+        | .command | select(type == "string" and length > 0)
+    ') || {
+        echo "FN Bridge 使用中国区 Vibe Lab，请检查 pico-cli tool list 中的区域和 pico-release 状态。" >&2
+        exit 2
+    }
+}
+
+review_state() {
+    # 仅保留应用编号。登录状态由 PICO CLI 从系统凭据库读取。
+    id_file=.vibelab/fnbridge-app-id
+    if [ ! -s "$id_file" ]; then
+        echo "缺少 ${id_file}，请在本机配置 FN Bridge 的 Vibe Lab 应用编号。" >&2
+        exit 2
+    fi
+    app_id=$(cat "$id_file")
+    case "$app_id" in
+        ''|0*|*[!0-9]*) echo "Vibe Lab 应用编号无效。" >&2; exit 2 ;;
+    esac
+    check_pico
+    if printf '%s\n' "$catalog" | jq -e '.data.onPath == true' >/dev/null &&
+        command -v "$release" >/dev/null 2>&1; then
+        set -- "$release"
+    else
+        set -- pico-cli tool exec pico-release
+    fi
+    "$@" --json state "$app_id" && return 0
+    status=$?
+    if [ "$status" -eq 3 ]; then
+        echo "请检查系统钥匙串权限。若为 NOT_LOGGED_IN，请用 ./fnbridge login 登录。" >&2
+        echo "也可在已登录的创作者后台查看 FN Bridge（作品 ID ${app_id}）。" >&2
+        echo "https://developer-cn.picoxr.com/vibelab/myapp" >&2
+    fi
+    return "$status"
+}
+
+case "${1:-help}" in
+    simulate)
+        shift
+        command -v node >/dev/null 2>&1 || { echo "请先安装 Node.js 22 或更新版本。" >&2; exit 2; }
+        case "${1:-}" in
+            --test) exec node --test simulator/tests/*.test.mjs ;;
+            *) exec node simulator/server.mjs "$@" ;;
+        esac
+        ;;
+    build) shift; gradle_run :app:assembleDebug :app:assembleRelease "$@" ;;
+    check)
+        shift
+        shasum -a 256 -c docs/assets.sha256
+        (gradle_run :app:testDebugUnitTest :app:lintDebug :app:assembleDebug \
+            :app:assembleDebugAndroidTest :app:assembleRelease "$@")
+        check_playback_apk app/build/outputs/apk/debug/app-debug.apk
+        check_playback_apk app/build/outputs/apk/release/app-release-unsigned.apk
+        ;;
+    gradle) shift; gradle_run "$@" ;;
+    login)
+        [ "$#" -eq 1 ] || { echo "login 不接受其他参数。" >&2; exit 2; }
+        check_pico
+        exec pico-cli auth login
+        ;;
+    review)
+        [ "$#" -eq 1 ] || { echo "review 仅允许查询当前应用，不接受其他参数。" >&2; exit 2; }
+        review_state
+        ;;
+    help|-h|--help)
+        echo "用法：./fnbridge build | check | gradle <任务> | review | login | simulate [--open | --test]"
+        echo "simulate 启动本机 FN Bridge 仿真环境，--open 同时打开浏览器，--test 仅运行仿真环境测试。"
+        echo "build 构建调试包和未签名发布包，check 额外校验资源和成品包、运行测试与 Lint 并构建设备测试包。"
+        echo "构建命令可追加 --offline。review 只查询本项目的 Vibe Lab 状态。"
+        echo "若提示 NOT_LOGGED_IN，请在本机终端运行 ./fnbridge login 完成 PICO 授权。"
+        ;;
+    *) echo "未知命令，请运行 ./fnbridge help。" >&2; exit 2 ;;
+esac

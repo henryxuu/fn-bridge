@@ -8,7 +8,6 @@ import com.pico.spatial.core.ecs.video.VideoDimensionMode
 import com.pico.spatial.core.math.Color4
 import com.yingqiao.bridge.domain.model.ProjectionMode
 import com.yingqiao.bridge.domain.model.StereoMode
-import com.yingqiao.bridge.domain.model.SuperResolutionMode
 import com.yingqiao.bridge.domain.model.VideoFormat
 import com.yingqiao.bridge.domain.model.VrProjectionType
 import kotlin.math.min
@@ -20,10 +19,8 @@ internal data class VideoSpec(
     val stereo: Boolean,
 )
 
-internal fun PlayerUiState.effectiveFormat(): VideoFormat {
-    val planFormat = plan?.format ?: VideoFormat.MONO_2D
-    return if (format == VideoFormat.AUTO) planFormat else format
-}
+internal fun PlayerUiState.effectiveFormat(): VideoFormat =
+    format.takeUnless { it == VideoFormat.AUTO } ?: VideoFormat.MONO_2D
 
 internal fun PlayerUiState.eyeAspect(): Float {
     val plan = plan
@@ -34,9 +31,6 @@ internal fun PlayerUiState.eyeAspect(): Float {
         ?: plan?.videoTracks?.getOrNull(plan.sourceIndex)?.height
         ?: 0
     val sourceAspect = if (width > 0 && height > 0) width.toFloat() / height.toFloat() else 16f / 9f
-    if (ai2dTo3dActive) {
-        return sourceAspect.takeIf { it.isFinite() && it > 0.1f } ?: (16f / 9f)
-    }
     return when (effectiveFormat().stereo) {
         // Half-SBS / half-OU frames keep the full frame aspect for each eye;
         // only true full-SBS/full-OU frames need the 2x split.
@@ -53,51 +47,17 @@ internal fun VideoFormat.toDimensionMode(): VideoDimensionMode = when (stereo) {
     StereoMode.MONO -> VideoDimensionMode.MONO
 }
 
-/**
- * Computes optimal SurfaceRenderTexture dimensions for PICO's dual-4K Micro-OLED panels:
- * - Pure 2D / Native 3D + SR OFF: exact 1:1 native resolution up to 8K (8192x4320) — preserves
- *   DCI 4K (4096x2160), Full-SBS 4K (7680x2160), Full-OU 4K (3840x4320), and 8K 2D losslessly!
- * - Pure 2D / Native 3D + SR ON : upscales <4K sources to true 4K (3840x2160 bounding box), while
- *   keeping >=4K sources at their native 1:1 resolution up to 8192x4320.
- * - AI 2D->3D active            : full crisp SBS up to 3840x1440 (1920px wide per eye, exact aspect).
- */
+/** Keep native stereo and 2D dimensions within the render target limits. */
 internal fun computeCinemaSurfaceSize(
     sourceWidth: Int,
     sourceHeight: Int,
-    ai2dTo3dActive: Boolean,
-    srMode: SuperResolutionMode,
 ): Pair<Int, Int> {
     val rawW = sourceWidth.takeIf { it > 0 } ?: 1920
     val rawH = sourceHeight.takeIf { it > 0 } ?: 1080
-    val aspect = (rawW.toFloat() / rawH.toFloat()).coerceIn(0.4f, 4.0f)
-
     fun even(v: Int): Int = (v and 1.inv()).coerceAtLeast(2)
-
-    if (ai2dTo3dActive) {
-        // Target full 1920px wide per eye (3840 total SBS width) for crisp 3D on 4K Micro-OLED.
-        val maxEyeW = 1920
-        val maxEyeH = 1440
-        val desiredEyeW = if (srMode.isEnabled) maxEyeW else rawW.coerceIn(640, maxEyeW)
-        val scale = min(desiredEyeW.toFloat() / rawW.toFloat(), maxEyeH.toFloat() / rawH.toFloat())
-            .let { if (srMode.isEnabled) min(maxEyeW.toFloat() / rawW.toFloat(), maxEyeH.toFloat() / rawH.toFloat()) else it }
-        val eyeW = even((rawW * scale).roundToInt().coerceIn(640, maxEyeW))
-        val eyeH = even((eyeW / aspect).roundToInt().coerceIn(360, maxEyeH))
-        return (eyeW * 2) to eyeH
-    }
 
     val maxNativeW = 8192
     val maxNativeH = 4320
-    if (srMode.isEnabled && rawW < 3840 && rawH < 2160) {
-        // Upscale 720p/1080p/1440p sources to full 4K bounding box while preserving aspect ratio.
-        val srMaxW = 3840
-        val srMaxH = 2160
-        val scale = min(srMaxW.toFloat() / rawW.toFloat(), srMaxH.toFloat() / rawH.toFloat())
-            .coerceAtLeast(1f)
-        val outW = even((rawW * scale).roundToInt().coerceIn(640, srMaxW))
-        val outH = even((rawH * scale).roundToInt().coerceIn(360, srMaxH))
-        return outW to outH
-    }
-
     // Native lossless 1:1 up to full 8192x4320 (DCI 4K, Full-SBS 4K, Full-OU 4K, 8K).
     val downScale = min(1f, min(maxNativeW.toFloat() / rawW.toFloat(), maxNativeH.toFloat() / rawH.toFloat()))
     val outW = even((rawW * downScale).roundToInt().coerceIn(640, maxNativeW))
@@ -165,11 +125,7 @@ internal fun buildVideoSpec(state: PlayerUiState, flatPanel: Boolean = false): V
     val format = state.effectiveFormat()
     val projection = if (flatPanel) ProjectionMode.FLAT else format.projection
     val mesh = buildVideoMesh(state, flatPanel)
-    val dimension = if (state.ai2dTo3dActive) {
-        VideoDimensionMode.SIDE_BY_SIDE
-    } else {
-        format.toDimensionMode()
-    }
+    val dimension = format.toDimensionMode()
     // The sphere/hemisphere is wound outward like PICO's SpatialVideo sample;
     // FRONT culling removes the outside faces and leaves the inside surface.
     // Flat panels keep BACK culling so their front face remains visible.
@@ -187,6 +143,6 @@ internal fun buildVideoSpec(state: PlayerUiState, flatPanel: Boolean = false): V
     return VideoSpec(
         mesh = mesh,
         material = material,
-        stereo = state.ai2dTo3dActive || format.stereo != StereoMode.MONO,
+        stereo = format.stereo != StereoMode.MONO,
     )
 }

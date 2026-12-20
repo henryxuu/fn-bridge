@@ -58,7 +58,6 @@ import com.pico.spatial.core.ecs.resource.ShapeResource
 import com.pico.spatial.core.ecs.resource.SurfaceRenderTexture
 import com.pico.spatial.core.ecs.simulation.CollisionResponseMode
 import com.pico.spatial.core.ecs.video.DisplayMode
-import com.pico.spatial.core.ecs.video.VideoDimensionMode
 import com.pico.spatial.core.math.Quat
 import com.pico.spatial.core.math.Vector3
 import com.pico.spatial.ui.design.Text
@@ -77,19 +76,11 @@ import com.yingqiao.bridge.domain.model.StereoMode
 import com.yingqiao.bridge.domain.model.VrHudPosition
 import com.yingqiao.bridge.ui.player.components.StageLoading
 import kotlin.math.hypot
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 const val PLAYER_STAGE_ID = "YqPlayerStage"
 
 private const val TAG = "FntvVrStage"
-
-// Closing a Stage disposes the Stage composition, so a remembered coroutine
-// scope would be cancelled before the main window can be brought forward.
-private val stageCloseScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
 // The Stage origin is aligned to the user's feet; PICO's SpatialVideo sample
 // uses 1.65m as the eye height.
@@ -145,10 +136,19 @@ fun PlayerStageScreen() {
     val activity = LocalActivity.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    DisposableEffect(lifecycleOwner, model) {
+    // Attach before registering the observer: ON_RESUME can be delivered synchronously.
+    val mount = remember(model) { StageMount() }
+    DisposableEffect(mount) {
+        model.onEvent(PlayerStageEvent.Attached, mount)
+        if (controller.hasStageSurface(mount)) {
+            runCatching { navigator.minimizeWindowContainer("YqMainWindow") }
+        }
+        onDispose { model.onEvent(PlayerStageEvent.Detached, mount) }
+    }
+    DisposableEffect(lifecycleOwner, mount) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_PAUSE) model.onEvent(PlayerStageEvent.Paused)
-            if (event == Lifecycle.Event.ON_RESUME) controller.onForeground()
+            if (event == Lifecycle.Event.ON_PAUSE) model.onEvent(PlayerStageEvent.Paused, mount)
+            if (event == Lifecycle.Event.ON_RESUME) model.onEvent(PlayerStageEvent.Resumed, mount)
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
@@ -161,46 +161,8 @@ fun PlayerStageScreen() {
         }
     }
 
-    val closeStage: () -> Unit = {
-        val cinema = controller.state.value.cinemaMode
-        model.onEvent(PlayerStageEvent.Close)
-        // AppRoot already closes the cinema and brings the window back if needed.
-        // Keep the legacy fallback for native domes only.
-        if (!cinema) stageCloseScope.launch {
-            runCatching { navigator.closeStage() }
-            runCatching { navigator.restoreWindowContainer("YqMainWindow") }
-            delay(150)
-            // Closing a Full Space Stage leaves the app's task in the
-            // background on PICO OS. restoreWindowContainer only un-minimizes
-            // the container; it does not bring the task forward, so the user
-            // would land on the home environment with no FeiNiu window.
-            val launchIntent = activity
-                ?.packageManager
-                ?.getLaunchIntentForPackage(activity.packageName)
-            if (launchIntent != null) {
-                launchIntent.addFlags(
-                    android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
-                        android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP,
-                )
-                runCatching { activity.startActivity(launchIntent) }
-            }
-        }
-    }
-
-    DisposableEffect(model) {
-        model.onEvent(PlayerStageEvent.Attached)
-        runCatching {
-            navigator.minimizeWindowContainer("YqMainWindow")
-        }
-        onDispose {
-            model.onEvent(PlayerStageEvent.Detached)
-            // Always restore, even when the window was already minimized before
-            // this Stage opened. Tracking "did we minimize it" left the browse
-            // window hidden after the second Stage entry, which looked like an
-            // empty home screen after exit.
-            runCatching { navigator.restoreWindowContainer("YqMainWindow") }
-        }
-    }
+    // AppRoot owns navigation for both cinema and VR, including restoring the window.
+    val closeStage = { model.onEvent(PlayerStageEvent.Close, mount) }
 
     val visit = remember(state.cinemaMode) { CinemaVisit() }
     val hasBackend = controller.stereoEngine != null || controller.player != null
@@ -208,7 +170,7 @@ fun PlayerStageScreen() {
         // Switching a dome to a flat movie changes the reference frame, not the playback session.
         key(state.effectiveFormat().isImmersive) { PlayerScene(state, controller, closeStage, visit) }
     } else {
-        StageLoading(state.error, closeStage)
+        StageLoading(state.error, closeStage, if (state.canRetryAudio) controller::retryOfflineAudio else null, visit.eye)
     }
 }
 
@@ -224,7 +186,7 @@ private fun PlayerScene(state: PlayerUiState, controller: PlayerController, onCl
     val converter = LocalPhysicalLengthConverter.current
     val latestController by rememberUpdatedState(controller)
 
-    val isVr = state.effectiveFormat().isImmersive && !state.ai2dTo3dActive
+    val isVr = state.effectiveFormat().isImmersive
     val cinema = remember { if (isVr) null else CinemaStage(state.cinema.room, visit) }
     val layout = if (isVr) null else state.cinema.layout(state.eyeAspect())
     val videoEntity = remember { Entity() }
@@ -256,7 +218,11 @@ private fun PlayerScene(state: PlayerUiState, controller: PlayerController, onCl
     val latestHudVisible by rememberUpdatedState(hudVisible)
     val latestState by rememberUpdatedState(state)
     val latestLockVisible by rememberUpdatedState(lockVisible)
-    val hudSize = if (isVr) panelSize(HUD_WIDTH_DP, HUD_HEIGHT_DP) else panelSize(CinemaDock.WIDTH_DP.dp, CinemaDock.HEIGHT_DP.dp)
+    val metresPerDp = converter.dpToLength(1.dp, LengthUnit.Meters)
+    val hudSize = if (isVr) panelSize(HUD_WIDTH_DP, HUD_HEIGHT_DP) else {
+        val width = CinemaDock.widthDp(metresPerDp)
+        panelSize(width.dp, CinemaDock.HEIGHT_DP.dp)
+    }
     var hovering by remember { mutableStateOf(false) }
     val lastWake = remember { longArrayOf(0L) }
     val anchorSize = panelSize(52.dp, 52.dp)
@@ -268,7 +234,7 @@ private fun PlayerScene(state: PlayerUiState, controller: PlayerController, onCl
     var lockOrbPosition by remember { mutableStateOf(home) }
     val unlockTapSlopPx = with(density) { 14.dp.toPx() }
     // Leave space for two languages wrapping to four lines at the largest size.
-    val subtitleSize = panelSize(1080.dp, 340.dp)
+    val subtitleSize = panelSize(CinemaDock.CAPTION_WIDTH_DP.dp, 340.dp)
     val spatialCaptions = useSpatialCaptions(stereoEngine?.directSurfaceMode == true,
         state.effectiveFormat().stereo != StereoMode.MONO, stereoEngine != null)
     val hasSubtitle = spatialCaptions && (state.subtitleText.isNotBlank() || state.subtitleBitmap != null)
@@ -282,12 +248,10 @@ private fun PlayerScene(state: PlayerUiState, controller: PlayerController, onCl
     val hudStatus = if (state.locked) "已锁定" else when (state.panel) {
         PlayerPanel.CONTROLS -> if (state.playing) "正在播放" else "已暂停"
         PlayerPanel.CINEMA -> "${state.cinema.room.label} · ${state.cinema.seat.label}"
-        PlayerPanel.SETTINGS -> "画面与播放设置"
-        PlayerPanel.AI -> "AI 画质"
+        PlayerPanel.SETTINGS -> if (isVr) "播放设置" else "更多"
         PlayerPanel.EPISODES -> "选集"
-        PlayerPanel.SUBTITLES -> "字幕设置"
-        PlayerPanel.SOURCES -> "选择版本"
-        PlayerPanel.QUALITY -> "视频质量"
+        PlayerPanel.SUBTITLES -> "音轨与字幕"
+        PlayerPanel.SOURCES -> "片源"
     }
     val anchorStatus = if (anchorDragging) "正在拖动" else "按住拖动播放栏"
     val subtitleStatus = when {
@@ -479,16 +443,12 @@ private fun PlayerScene(state: PlayerUiState, controller: PlayerController, onCl
 
     val isDirectVr = stereoEngine?.directSurfaceMode == true
     val surface = remember(
-        isDirectVr, state.videoWidth, state.videoHeight, state.ai2dTo3dActive, state.superResolutionMode,
+        isDirectVr, state.videoWidth, state.videoHeight,
     ) { state.stageSurface(isDirectVr) }
     val (surfaceW, surfaceH) = surface
     val effectiveFormat = state.effectiveFormat()
-    val dimensionMode = if (state.ai2dTo3dActive) {
-        VideoDimensionMode.SIDE_BY_SIDE
-    } else {
-        effectiveFormat.toDimensionMode()
-    }
-    val stereoDisplay = state.ai2dTo3dActive || effectiveFormat.stereo != StereoMode.MONO
+    val dimensionMode = effectiveFormat.toDimensionMode()
+    val stereoDisplay = effectiveFormat.stereo != StereoMode.MONO
     var lastAppliedMeshKey by remember { mutableStateOf("") }
     val ownedMesh = remember { arrayOfNulls<MeshResource>(1) }
     val currentMeshKey = if (isVr) {
@@ -537,12 +497,8 @@ private fun PlayerScene(state: PlayerUiState, controller: PlayerController, onCl
     LaunchedEffect(ready, state.recenterRequest) {
         if (!ready) return@LaunchedEffect
         cinema.rig.start()
-        val wasPlaced = cinema.rig.hasPlacement
         if (cinema.rig.center(state.recenterRequest)) {
-            if (wasPlaced) {
-                val current = latestController.state.value.cinema
-                if (current.elevation != 0) latestController.configureCinema(current.copy(elevation = 0))
-            }
+            // Recenter the room only. Restoring defaults is a separate, deliberate action.
             hudInteraction++
         } else if (!cinema.rig.hasPlacement) {
             android.widget.Toast.makeText(context, "影院定位暂不可用，请保持头部稳定后重新进入", android.widget.Toast.LENGTH_SHORT).show()
@@ -578,7 +534,6 @@ private fun PlayerScene(state: PlayerUiState, controller: PlayerController, onCl
     }
 
     DisposableEffect(
-        state.ai2dTo3dActive,
         state.backendGeneration,
         player,
         stereoEngine,
@@ -882,8 +837,11 @@ private fun PlayerScene(state: PlayerUiState, controller: PlayerController, onCl
                     controller = controller,
                     onExit = onClose,
                     onInteraction = { pressed ->
-                        hudPressed = pressed
-                        hudInteraction++
+                        // Seek previews arrive throughout a pinch. Only its edges affect auto-hide.
+                        if (hudPressed != pressed) {
+                            hudPressed = pressed
+                            hudInteraction++
+                        }
                     },
                     isAnchorDragging = anchorDragging,
                     onAnchorBoundsChanged = { bounds ->
@@ -937,7 +895,7 @@ private fun PlayerScene(state: PlayerUiState, controller: PlayerController, onCl
             attach(videoEntity)
             if (isVr) hudEntity.placeFacingViewer(hudDrag.position)
             else hudEntity.components.set(TransformComponent().apply {
-                setPosition(Vector3(0f, 0f, -CinemaDock.RADIUS))
+                setPosition(Vector3(0f, 0f, -CinemaDock.distance(metresPerDp)))
             })
             val hudPanel = attachments.entity("player-hud")
             if (hudPanel != null) {

@@ -5,6 +5,8 @@ import com.yingqiao.bridge.domain.model.MediaItem
 import com.yingqiao.bridge.domain.model.MediaSourceOption
 import com.yingqiao.bridge.domain.model.MediaType
 import com.yingqiao.bridge.domain.model.Season
+import com.yingqiao.bridge.domain.model.StreamFileInfo
+import com.yingqiao.bridge.data.remote.FntvApi
 
 /** Custom library names (e.g. anime or documentaries) do not specify the download unit. */
 internal enum class CacheKind { EPISODES, FILE, CONTAINER }
@@ -15,8 +17,28 @@ internal val MediaType.cacheKind: CacheKind get() = when (this) {
     MediaType.DIRECTORY, MediaType.MEDIA_DB -> CacheKind.CONTAINER
 }
 
-internal fun MediaSourceOption.cacheable() = canPlay && mediaGuid.matches(Regex("[a-zA-Z0-9_-]+")) &&
-    fileSize > 0 && fileName.substringAfterLast('.').lowercase() !in setOf("strm", "m3u8", "iso", "url")
+private val cacheId = Regex("[a-zA-Z0-9_-]+")
+private val nonDownloadable = setOf("strm", "m3u8", "iso", "url")
+private fun String.originalFile() = substringAfterLast('.', "").lowercase() !in nonDownloadable
+
+internal fun MediaSourceOption.cacheable() = canPlay && mediaGuid.matches(cacheId) &&
+    fileSize > 0 && fileName.ifBlank { filePath }.originalFile()
+
+/** Revalidate the selected original before fetching sidecars or media, even after a queue restart. */
+internal fun FntvApi.StreamList.downloadFile(entry: DownloadEntry): StreamFileInfo? {
+    if (!entry.sourceId.matches(cacheId) || entry.bytesTotal <= 0) return null
+    val file = files.firstOrNull { it.guid == entry.sourceId } ?: run {
+        // Only an explicit video media ID can supply the missing ID for a single file.
+        val only = files.singleOrNull()?.takeIf { it.guid.isBlank() } ?: return null
+        if (fileVideos.singleOrNull()?.mediaGuid != entry.sourceId) return null
+        val name = only.fileName.ifBlank { only.path }.substringAfterLast('/').substringAfterLast('\\')
+        if (name.isBlank() || name != entry.fileName.substringAfterLast('\\')) return null
+        only.copy(guid = entry.sourceId)
+    }
+    return file.takeIf {
+        it.canPlay && it.size == entry.bytesTotal && it.fileName.ifBlank { it.path }.originalFile()
+    }
+}
 
 internal fun MediaItem.episodeItem(season: Season?, episode: Episode): MediaItem? {
     if (type.cacheKind != CacheKind.EPISODES || episode.guid.isBlank() || episode.guid == guid) return null

@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
@@ -48,24 +49,26 @@ internal fun showPreparation(error: String?): Boolean {
 }
 
 @Composable
-internal fun PlayerWindowLoading(error: String?, onExit: () -> Unit) {
+internal fun PlayerWindowLoading(error: String?, onExit: () -> Unit, onRetryAudio: (() -> Unit)? = null) {
     Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
-        if (showPreparation(error)) PreparationContent(error, onExit)
+        if (showPreparation(error)) PreparationContent(error, onExit, onRetryAudio)
     }
 }
 
 @Composable
-internal fun PreparationContent(error: String?, onExit: () -> Unit) {
+internal fun PreparationContent(error: String?, onExit: () -> Unit, onRetryAudio: (() -> Unit)? = null) {
     val panel = if (error == null) Modifier else Modifier.width(500.dp)
         .clip(RoundedCornerShape(16.dp))
-        .background(AppColors.surface)
+        .background(AppColors.surface.copy(alpha = 0.96f))
         .border(1.dp, AppColors.border, RoundedCornerShape(16.dp))
         .padding(30.dp)
     Column(panel, verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
         if (error == null) {
             CircularProgressIndicator()
         } else {
-            Text(error, color = AppColors.danger, fontWeight = FontWeight.SemiBold,
+            Text("播放失败", color = AppColors.danger, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
+            Spacer(Modifier.height(8.dp))
+            Text(error, color = AppColors.textPrimary,
                 fontSize = 16.sp, textAlign = TextAlign.Center, maxLines = 5)
         }
         // A short preparation should never flash a button over the first frame.
@@ -81,16 +84,27 @@ internal fun PreparationContent(error: String?, onExit: () -> Unit) {
             Spacer(Modifier.height(52.dp))
             return@Column
         }
-        Button(
-            onClick = onExit,
-            size = ButtonDefaults.Regular,
-            colors = ButtonDefaults.buttonColors(
-                containerColor = if (error == null) AppColors.surface else AppColors.brandBlue,
-                contentColor = if (error == null) AppColors.textPrimary else AppColors.onAccent,
-            ),
-        ) {
-            Text(stringResource(if (error == null) R.string.player_btn_cancel_playback else R.string.player_btn_back_to_library),
-                fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            val retry = onRetryAudio?.takeIf { error != null }
+            if (retry != null) PreparationButton("切换音轨", true, retry)
+            PreparationButton(
+                stringResource(if (error == null) R.string.player_btn_cancel_playback else R.string.home_back),
+                error != null && retry == null, onExit,
+            )
         }
+    }
+}
+
+@Composable
+private fun PreparationButton(label: String, primary: Boolean, onClick: () -> Unit) {
+    Button(
+        onClick = onClick,
+        size = ButtonDefaults.Regular,
+        colors = ButtonDefaults.buttonColors(
+            containerColor = if (primary) AppColors.brandBlue else AppColors.surface,
+            contentColor = if (primary) AppColors.onAccent else AppColors.textPrimary,
+        ),
+    ) {
+        Text(label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
     }
 }

@@ -11,38 +11,34 @@ import com.yingqiao.bridge.data.local.ConfigStore
 import com.yingqiao.bridge.data.remote.FntvOkHttpDataSource
 import com.yingqiao.bridge.data.remote.LocalPlaybackProxy
 import com.yingqiao.bridge.data.remote.PlaybackWindow
+import com.yingqiao.bridge.data.remote.StreamRoute
 import com.yingqiao.bridge.data.remote.WindowedSource
 import com.yingqiao.bridge.data.repository.MediaRepository
 import com.yingqiao.bridge.data.repository.PlaybackPlan
 import com.yingqiao.bridge.data.repository.LocalDemo
 import com.yingqiao.bridge.data.download.OfflineMedia
+import com.yingqiao.bridge.data.download.OFFLINE_UNAVAILABLE
+import com.yingqiao.bridge.data.download.OfflineOpenException
 import com.yingqiao.bridge.platform.AppGraph
-import com.yingqiao.bridge.domain.model.DecoderMode
-import com.yingqiao.bridge.domain.model.PlaybackQualityOption
-import com.yingqiao.bridge.domain.model.SmartSrProfile
-import com.yingqiao.bridge.domain.model.DepthModel
-import com.yingqiao.bridge.domain.model.Stereo3DLevel
 import com.yingqiao.bridge.domain.model.StereoMode
 import com.yingqiao.bridge.domain.model.SubtitleCue
 import com.yingqiao.bridge.domain.model.SubtitleSettings
 import com.yingqiao.bridge.domain.model.SubtitleTrack
-import com.yingqiao.bridge.domain.model.SuperResolutionMode
 import com.yingqiao.bridge.domain.model.VideoFormat
 import com.yingqiao.bridge.domain.model.CinemaSettings
 import com.yingqiao.bridge.domain.model.VrHudPosition
 import com.yingqiao.bridge.domain.model.VrProjectionType
 import com.yingqiao.bridge.domain.usecase.SubtitleParser
+import com.yingqiao.bridge.domain.usecase.playbackStartMs
 import com.yingqiao.bridge.ui.player.stereo2d3d.AmbientLightSample
 import com.yingqiao.bridge.ui.player.stereo2d3d.LOCAL_AUDIO_GUID_PREFIX
 import com.yingqiao.bridge.ui.player.stereo2d3d.playableAudioTracks
-import com.yingqiao.bridge.ui.player.stereo2d3d.DepthTelemetry
 import com.yingqiao.bridge.ui.player.stereo2d3d.PlaybackErrorInfo
+import com.yingqiao.bridge.ui.player.stereo2d3d.OfflinePlaybackFailure
 import com.yingqiao.bridge.ui.player.stereo2d3d.PlaybackErrorKind
-import com.yingqiao.bridge.ui.player.stereo2d3d.SrTelemetry
 import com.yingqiao.bridge.ui.player.stereo2d3d.Stereo2D3DPlaybackEngine
 import com.yingqiao.bridge.ui.player.stereo2d3d.Stereo2D3DPlaybackListener
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.math.abs
 import kotlin.math.max
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -69,11 +65,9 @@ enum class PlayerPanel {
     CONTROLS,
     SETTINGS,
     CINEMA,
-    AI,
     EPISODES,
     SUBTITLES,
     SOURCES,
-    QUALITY,
 }
 
 /**
@@ -91,7 +85,7 @@ data class PlayerProgressState(
 data class PlayerUiState(
     val phase: PlayerPhase = PlayerPhase.IDLE,
     val plan: PlaybackPlan? = null,
-    val format: VideoFormat = VideoFormat.AUTO,
+    val formatSelection: VideoFormat = VideoFormat.AUTO,
     val playing: Boolean = false,
     val volume: Float = 0.7f,
     val brightness: Float = 1.0f,
@@ -102,12 +96,12 @@ data class PlayerUiState(
     val highNitsClip: Int = 0,
     val speed: Float = 1.0f,
     val error: String? = null,
+    val canRetryAudio: Boolean = false,
     val subtitleText: String = "",
     val subtitleBitmap: android.graphics.Bitmap? = null,
     val subtitleBitmapPosition: Float = 0f,
     val subtitleBitmapSize: Float = 0f,
     val subtitleBitmapHeight: Float = 0f,
-    val subtitle3DDistance: Float = 0.5f,
     val subtitleSettings: SubtitleSettings = SubtitleSettings(),
     val subtitleTracks: List<SubtitleTrack> = emptyList(),
     val selectedSubtitleGuid: String? = null,
@@ -116,7 +110,6 @@ data class PlayerUiState(
     val audioTracks: List<com.yingqiao.bridge.domain.model.AudioTrack> = emptyList(),
     val selectedAudioGuid: String? = null,
     val panel: PlayerPanel = PlayerPanel.CONTROLS,
-    val hudVisible: Boolean = true,
     val videoWidth: Int = 0,
     val videoHeight: Int = 0,
     val endedWithNext: Boolean = false,
@@ -128,24 +121,26 @@ data class PlayerUiState(
     val cinema: CinemaSettings = CinemaSettings(),
     val recenterRequest: Int = 0,
     val autoSkip: Boolean = true,
-    val weakNetworkEnabled: Boolean = false,
-    val forceHevcToH264: Boolean = false,
-    val forceSdr: Boolean = true,
-    val decoderMode: DecoderMode = DecoderMode.HARDWARE,
-    val showVideoDetails: Boolean = false,
-    val dolbyVision: Boolean = false,
-    val useNasLocal: Boolean = false,
-    val stereo3DLevel: Stereo3DLevel = Stereo3DLevel.OFF,
-    val depthModel: DepthModel = DepthModel.DEFAULT,
-    val superResolutionMode: SuperResolutionMode = SuperResolutionMode.OFF,
-    val smartSrProfile: SmartSrProfile = SmartSrProfile.CINEMA,
     val colorPipelineLabel: String = "",
+    val videoDecoderName: String = "",
+    val audioDecoderName: String = "",
     val locked: Boolean = false,
     val backendGeneration: Int = 0,
 ) {
-    /** True when real-time AI 2D-to-3D stereo rendering is active. */
-    val ai2dTo3dActive: Boolean
-        get() = stereo3DLevel.isEnabled && !effectiveFormat().isImmersive
+    // Only the viewer's selection carries over to a new source. Detection belongs to its plan.
+    val format: VideoFormat
+        get() = if (formatSelection == VideoFormat.AUTO) plan?.format ?: VideoFormat.AUTO else formatSelection
+
+    internal val canSelectSource: Boolean
+        get() {
+            val current = plan ?: return false
+            val count = if (current.sourceOptions.isEmpty()) current.videoTracks.size else current.sourceOptions.size
+            return !current.isOffline && count > 1
+        }
+
+    /** Direct surfaces bypass color processing and light sampling. */
+    internal val supportsVideoEffects: Boolean
+        get() = plan != null && usesCinemaEngine && !effectiveFormat().isImmersive
 
     /** True when playback runs on our Media3 ExoPlayer engine (flat GPU cinema OR zero-copy 8K VR). */
     val usesCinemaEngine: Boolean
@@ -158,15 +153,13 @@ data class PlayerUiState(
 
     /** True when playback should run inside the unbounded Full-Space Stage. */
     val shouldUseStage: Boolean
-        get() = cinemaMode || (!stereo3DLevel.isEnabled && effectiveFormat().isImmersive)
+        get() = cinemaMode || effectiveFormat().isImmersive
 }
 
 /**
  * Shared between the planar window and the immersive Stage.
- * - All flat playback (2D / native SBS / native OU / 4K HDR / 4K GPU SR / AI 2D->3D)
- *   runs on [Stereo2D3DPlaybackEngine] (Media3 + Qualcomm 10-bit HW decode + FFmpeg
- *   audio + HDR-safe GPU shader + instant 1-frame 3D & SR switching).
- * - Immersive VR180 / VR360 / MV-HEVC runs on [CypressMediaPlayer].
+ * [Stereo2D3DPlaybackEngine] handles flat and native stereo video, and renders
+ * VR180/VR360 directly to a surface. MV-HEVC uses [CypressMediaPlayer].
  */
 class PlayerController(
     context: Context,
@@ -177,17 +170,13 @@ class PlayerController(
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val localProgressWriter = Dispatchers.IO.limitedParallelism(1)
+    private val reports = OnlinePlaybackReports(scope, SystemClock::elapsedRealtime) { AppGraph.posters?.namespace }
+    private var playbackOwner: String? = null
+    private var lastOnlineReport: Job? = null
 
-    private fun savedActiveStereoPreset(): Stereo3DLevel {
-        val parsed = Stereo3DLevel.fromStored(configStore.getStereo3DLevel())
-        return if (parsed.isEnabled) parsed else Stereo3DLevel.STANDARD
-    }
+    internal fun recentOnlinePosition(guid: String) = reports.recentPosition(guid)
 
-    private fun buildPersistedState(
-        // Format is a per-playback override; a saved SBS/VR choice from the
-        // previous video must not turn every later movie into 3D/VR.
-        format: VideoFormat = VideoFormat.AUTO,
-    ): PlayerUiState = PlayerUiState(
+    private fun buildPersistedState(): PlayerUiState = PlayerUiState(
         volume = configStore.getPlayerVolume(),
         brightness = configStore.getPlayerBrightness(),
         ambientLightEnabled = configStore.getAmbientLightEnabled(),
@@ -195,24 +184,12 @@ class PlayerController(
         videoSaturation = configStore.getVideoSaturation(),
         videoContrast = configStore.getVideoContrast(),
         highNitsClip = configStore.getHighNitsClip(),
-        subtitle3DDistance = configStore.getSubtitle3DDistance(),
         subtitleSettings = configStore.getSubtitleSettings(),
-        format = format,
         cinema = configStore.getCinemaSettings(),
         vrFov = configStore.getVrFov(),
         vrScreenDistance = configStore.getVrScreenDistance(),
         vrHudPosition = configStore.getVrHudPosition(),
         autoSkip = configStore.getAutoSkip(),
-        forceHevcToH264 = configStore.getForceHevcToH264(),
-        forceSdr = configStore.getForceSdr(),
-        decoderMode = runCatching { DecoderMode.valueOf(configStore.getDecoderMode()) }
-            .getOrDefault(DecoderMode.HARDWARE),
-        showVideoDetails = configStore.getShowVideoDetails(),
-        dolbyVision = configStore.getDolbyVision(),
-        useNasLocal = configStore.getUseNasLocal(),
-        stereo3DLevel = Stereo3DLevel.OFF,
-        depthModel = DepthModel.fromStored(configStore.getDepthModel()),
-        superResolutionMode = SuperResolutionMode.fromStored(configStore.getSuperResolutionMode()),
     )
 
     private val _state = MutableStateFlow(buildPersistedState())
@@ -232,13 +209,6 @@ class PlayerController(
     private val _ambientLight = MutableStateFlow(AmbientLightSample())
     val ambientLight: StateFlow<AmbientLightSample> = _ambientLight.asStateFlow()
 
-    // Isolated telemetry flows so periodic NPU/SR metrics never recompose the
-    // PlayerToolbar Augment container or trigger WorldSpace window updates.
-    private val _depthTelemetry = MutableStateFlow(DepthTelemetry())
-    val depthTelemetry: StateFlow<DepthTelemetry> = _depthTelemetry.asStateFlow()
-
-    private val _srTelemetry = MutableStateFlow(SrTelemetry())
-    val srTelemetry: StateFlow<SrTelemetry> = _srTelemetry.asStateFlow()
 
     @Volatile
     var player: CypressMediaPlayer? = null
@@ -248,7 +218,7 @@ class PlayerController(
     internal var stereoEngine: Stereo2D3DPlaybackEngine? = null
         private set
 
-    private val attachedSurfaces = mutableSetOf<String>()
+    private val attachedSurfaces = PlayerSurfaces()
     private var prepared = false
     private var startPositionMs = 0L
     private var pollJob: Job? = null
@@ -257,17 +227,11 @@ class PlayerController(
     private var lastReportAt = 0L
     private var lastEnabledSubtitleGuid: String? = null
     private var proxyUrl: String? = null
+    private var directRoute: StateFlow<StreamRoute.Path?>? = null
+    internal fun openedRoute() = directRoute ?: proxyUrl?.let { proxy.openedRoute(it) }
     private var readAhead: WindowedSource? = null
     internal fun windowInfo() = readAhead?.info()
-    private val weakLink = WeakLink()
-
-    fun setWeakNetworkEnabled(enabled: Boolean) {
-        weakLink.reset()
-        _state.value = _state.value.copy(weakNetworkEnabled = enabled)
-    }
-
     private fun clearPriority() {
-        weakLink.reset()
         if (AppGraph.isInitialized()) AppGraph.downloadManager.traffic.prioritizePlayback(false)
     }
     private var generation = 0
@@ -291,8 +255,6 @@ class PlayerController(
     private var directPlayFallbackAttempted = false
     private var hlsUpgradeAttempted = false
     private var lastRequestedItemGuid: String? = null
-    private var lastRequestedSourceIndex: Int = -1
-    private var selectedQuality: PlaybackQualityOption? = null
     private var transcodeRecoveryCount = 0
     private var lastTranscodeRecoveryAtMs = 0L
     private var lastNonZeroVolume = configStore.getPlayerVolume().takeIf { it > 0.02f } ?: 0.7f
@@ -394,16 +356,27 @@ class PlayerController(
         audioGuid: String? = null,
         forceCompatibleTranscode: Boolean = false,
         preserveTranscodeRecovery: Boolean = false,
-        preferredQuality: PlaybackQualityOption? = null,
         previewOffline: Boolean = false,
         demo: LocalDemo? = null,
+        sourceMediaGuid: String = "",
     ) {
         // Preserve the source when the player reopens the same clip to change format.
         val sample = demo ?: _state.value.plan?.takeIf { it.itemGuid == itemGuid }?.demo
-        val replacing = _state.value.plan?.let {
+        val previousPlan = _state.value.plan?.takeIf {
             it.itemGuid == itemGuid || (!it.isOffline && it.playInfo.guid == itemGuid)
-        } == true
+        }
+        val replacing = previousPlan != null
+        // A refresh may reorder files between choosing a version and reopening the stream.
+        val requestedMediaGuid = sourceMediaGuid.ifBlank {
+            previousPlan?.videoTracks?.getOrNull(sourceIndex)?.mediaGuid.orEmpty()
+        }
         val previousMs = _progress.value.positionMs
+        val requestedSec = when {
+            replacing -> (previousMs / 1000L).toInt()
+            startPositionSec != null -> startPositionSec
+            sample != null || itemGuid.startsWith(OfflineMedia.PREFIX) -> null
+            else -> recentOnlinePosition(itemGuid)
+        }
         playback.open(replacing)
         if (!replacing) {
             previewingOffline = previewOffline && AppGraph.debugBuild && itemGuid.startsWith(OfflineMedia.PREFIX)
@@ -416,8 +389,6 @@ class PlayerController(
             lastEnabledSubtitleGuid = null
         }
         lastRequestedItemGuid = itemGuid
-        lastRequestedSourceIndex = sourceIndex
-        selectedQuality = preferredQuality?.takeUnless { it.isOriginal }
         prepareJob?.cancel()
         val currentGeneration = ++generation
         if (!forceCompatibleTranscode) {
@@ -429,6 +400,7 @@ class PlayerController(
             lastTranscodeRecoveryAtMs = 0L
         }
         releasePlayer()
+        playbackOwner = AppGraph.posters?.namespace
         // Opening a new item must always re-detect its format. The previous
         // item's VR/SBS override is only reused when the caller passes it
         // explicitly (next episode, source or subtitle switch).
@@ -439,10 +411,10 @@ class PlayerController(
         _progress.value = PlayerProgressState()
         _state.value = _state.value.copy(
             phase = PlayerPhase.LOADING,
-            weakNetworkEnabled = false,
             plan = null,
             playing = false,
             error = null,
+            canRetryAudio = false,
             subtitleText = "",
             subtitleBitmap = null,
             subtitleBitmapPosition = 0f,
@@ -460,7 +432,7 @@ class PlayerController(
             videoWidth = 0,
             videoHeight = 0,
             colorPipelineLabel = "",
-            format = requestedFormat,
+            formatSelection = requestedFormat,
         )
         prepareJob = scope.launch {
             try {
@@ -474,27 +446,17 @@ class PlayerController(
                     } else repository.resolvePlayback(
                         itemGuid = itemGuid,
                         sourceIndex = sourceIndex,
+                        sourceMediaGuid = requestedMediaGuid,
                         preferredFormat = requestedFormat,
-                        forceHevcToH264 = _state.value.forceHevcToH264,
-                        forceSdr = _state.value.forceSdr,
                         subtitleGuid = subtitleGuid.orEmpty(),
                         audioGuid = audioGuid.orEmpty(),
-                        decoderMode = _state.value.decoderMode,
-                        dolbyVision = _state.value.dolbyVision,
                         autoSubtitle = autoSubtitle,
                         forceCompatibleTranscode = forceCompatibleTranscode,
-                        startTimestampSec = startPositionSec ?: 0,
-                        useNasLocal = _state.value.useNasLocal,
-                        preferredQuality = preferredQuality,
+                        startTimestampSec = requestedSec ?: MediaRepository.RESUME_FROM_HISTORY,
                     )
                 }
                 if (currentGeneration != generation) return@launch
                 val resolvedFormat = if (requestedFormat == VideoFormat.AUTO) plan.format else requestedFormat
-                val effectiveStereoLevel = if (resolvedFormat.isImmersive || resolvedFormat.isStereo) {
-                    Stereo3DLevel.OFF
-                } else {
-                    _state.value.stereo3DLevel
-                }
                 val useExoEngine = resolvedFormat != VideoFormat.MV_HEVC_3D
                 val directVrMode = resolvedFormat.isImmersive
                 val isHls = plan.target.isHlsStream
@@ -515,7 +477,7 @@ class PlayerController(
                 }
                 proxyUrl = if (needsLocalProxy) registeredUrl else null
                 prepared = false
-                val requestedMs = if (replacing) previousMs else (startPositionSec ?: plan.startPositionSec) * 1000L
+                val requestedMs = if (replacing) previousMs else (requestedSec ?: plan.startPositionSec) * 1000L
                 startPositionMs = playbackStartMs(requestedMs, plan.durationSec, replacing || preserveTranscodeRecovery || plan.demo != null)
                 val volume = configStore.getPlayerVolume()
                 val initialDurationMs = plan.durationSec * 1000L
@@ -533,7 +495,6 @@ class PlayerController(
                         plan = plan,
                         startPosMs = startPositionMs,
                         volume = volume,
-                        stereoLevel = effectiveStereoLevel,
                         currentGeneration = currentGeneration,
                         directSurfaceMode = directVrMode,
                         directDataSourceFactory = playbackDataSource(plan, isHls),
@@ -550,12 +511,10 @@ class PlayerController(
                 _state.value = _state.value.copy(
                     phase = PlayerPhase.PREPARED,
                     plan = plan,
-                    format = if (effectiveStereoLevel.isEnabled) VideoFormat.MONO_2D else resolvedFormat,
+                    cinemaMode = _state.value.cinemaMode && !resolvedFormat.isImmersive,
                     vrProjection = plan.vrProjection,
-                    stereo3DLevel = effectiveStereoLevel,
-                    smartSrProfile = if (plan.isAnimeContentHint) SmartSrProfile.ANIME else SmartSrProfile.CINEMA,
                     subtitleTracks = plan.subtitleTracks,
-                    selectedSubtitleGuid = plan.selectedSubtitleGuid.ifBlank { subtitleGuid },
+                    selectedSubtitleGuid = plan.selectedSubtitleGuid.takeIf { it.isNotBlank() },
                     subtitlesDisabled = !autoSubtitle && subtitleGuid.isNullOrBlank(),
                     audioTracks = plan.audioTracks,
                     selectedAudioGuid = plan.selectedAudioGuid.ifBlank {
@@ -598,16 +557,20 @@ class PlayerController(
                 _state.value = _state.value.copy(
                     phase = PlayerPhase.ERROR,
                     playing = false,
-                    error = error.message ?: "播放准备失败",
+                    error = if (itemGuid.startsWith(OfflineMedia.PREFIX)) {
+                        (error as? OfflineOpenException)?.reason ?: OFFLINE_UNAVAILABLE
+                    } else error.message ?: "播放准备失败",
                 )
                 releasePlayerInternal(keepError = true)
             }
         }
     }
 
+    fun attachSurface(surfaceId: String) = attachSurface(surfaceId, Any())
+
     @Synchronized
-    fun attachSurface(surfaceId: String) {
-        attachedSurfaces.add(surfaceId)
+    private fun attachSurface(surfaceId: String, owner: Any) {
+        attachedSurfaces.attach(surfaceId, owner)
         maybeStart()
     }
 
@@ -620,9 +583,17 @@ class PlayerController(
     private fun hasAttachedSurface(): Boolean = attachedSurfaces.isNotEmpty()
 
     @Synchronized
-    fun hasStageSurface(): Boolean = attachedSurfaces.contains("stage")
+    fun hasStageSurface(): Boolean = attachedSurfaces.hasStage()
+
+    @Synchronized
+    internal fun hasStageSurface(mount: StageMount): Boolean = attachedSurfaces.hasStage(mount)
+
+    @Synchronized
+    internal fun stageWasLost(): Boolean = attachedSurfaces.stageLost
 
     fun attachStage() = attachSurface("stage")
+
+    internal fun attachStage(mount: StageMount) = attachSurface("stage", mount)
 
     fun detachStage() = detachSurface("stage")
 
@@ -698,7 +669,6 @@ class PlayerController(
     }
 
     fun seekTo(positionMs: Long) {
-        weakLink.reset()
         val cypress = player
         val cinema = stereoEngine
         if (cypress == null && cinema == null) return
@@ -802,13 +772,6 @@ class PlayerController(
         configStore.setSubtitleSettings(next)
     }
 
-    fun setSubtitle3DDistance(value: Float) {
-        val v = value.coerceIn(0f, 1f)
-        configStore.setSubtitle3DDistance(v)
-        _state.value = _state.value.copy(subtitle3DDistance = v)
-        runCatching { stereoEngine?.updateSubtitle3DDistance(v) }
-    }
-
     fun resetColorAdjustments() {
         configStore.setHdrBrightness(0.5f)
         configStore.setVideoSaturation(0.5f)
@@ -837,6 +800,7 @@ class PlayerController(
 
     fun setSpeed(speed: Float) {
         val value = speed.coerceIn(0.5f, 2.0f)
+        if (_state.value.speed == value) return
         runCatching { player?.setPlaybackSpeed(value) }
         runCatching { stereoEngine?.setPlaybackSpeed(value) }
         _state.value = _state.value.copy(speed = value)
@@ -845,8 +809,6 @@ class PlayerController(
     fun setFormat(format: VideoFormat) {
         // Per-playback override only. Persisting it turned every subsequent
         // movie into the last selected VR/SBS layout.
-        val disableAi = _state.value.stereo3DLevel.isEnabled && (format.isStereo || format.isImmersive)
-        val nextStereoLevel = if (disableAi) Stereo3DLevel.OFF else _state.value.stereo3DLevel
         val effectiveNext = if (format == VideoFormat.AUTO) {
             _state.value.plan?.format ?: VideoFormat.MONO_2D
         } else {
@@ -858,17 +820,10 @@ class PlayerController(
         val hasDirectVr = stereoEngine?.directSurfaceMode == true
 
         _state.value = _state.value.copy(
-            format = format,
+            formatSelection = format,
             cinemaMode = _state.value.cinemaMode && !effectiveNext.isImmersive,
-            stereo3DLevel = nextStereoLevel,
             panel = PlayerPanel.CONTROLS,
         )
-        if (!nextStereoLevel.isEnabled) {
-            _depthTelemetry.value = DepthTelemetry()
-        }
-        if (disableAi && hasExoEngine) {
-            stereoEngine?.updateStereoLevel(Stereo3DLevel.OFF)
-        }
         if (_state.value.plan != null &&
             (wantExoEngine != hasExoEngine || (wantExoEngine && wantDirectVr != hasDirectVr))
         ) {
@@ -880,97 +835,6 @@ class PlayerController(
         } else if (hasExoEngine) {
             stereoEngine?.updateNativeStereoLayout(effectiveNext.stereo)
         }
-    }
-
-    /** One-tap toggle between OFF and the user's remembered 3D preset (default: 标准). */
-    fun toggleAi2dTo3d() {
-        // Real-time 2D->3D conversion is removed from the product; the toggle now always
-        // turns it off, so a leftover keybinding or restored state cannot re-enable it.
-        setStereo3DLevel(Stereo3DLevel.OFF)
-        return
-    }
-
-    /** Legacy body kept for reference while the feature is being deleted from the tree. */
-    private fun toggleAi2dTo3dLegacy() {
-        val next = if (_state.value.stereo3DLevel.isEnabled) {
-            Stereo3DLevel.OFF
-        } else {
-            savedActiveStereoPreset()
-        }
-        setStereo3DLevel(next)
-    }
-
-    /**
-     * Switches real-time 2D->3D preset (关闭 / 轻度 / 标准 / 强烈).
-     * Instantaneous 1-frame GPU update with ZERO player restart or audio hiccup
-     * whenever playback is already running on the unified 4K Cinema Engine.
-     */
-    fun setStereo3DLevel(level: Stereo3DLevel, animateWipe: Boolean = true) {
-        // 2D->3D is retired: the only accepted value is OFF. Guarding here (rather than
-        // only in the UI) makes it impossible to switch on through any remaining path.
-        if (level.isEnabled) return
-        if (level.isEnabled) {
-            configStore.setStereo3DLevel(level.name)
-        }
-        if (_state.value.stereo3DLevel == level) return
-        val nextFormat = if (level.isEnabled && (_state.value.format.isStereo || _state.value.format.isImmersive)) {
-            VideoFormat.MONO_2D
-        } else {
-            _state.value.format
-        }
-        _state.value = _state.value.copy(
-            stereo3DLevel = level,
-            format = nextFormat,
-        )
-        if (!level.isEnabled) {
-            _depthTelemetry.value = DepthTelemetry()
-        }
-        val engine = stereoEngine
-        if (engine != null && !engine.directSurfaceMode &&
-            (!level.isEnabled || engine.depthModel == _state.value.depthModel)
-        ) {
-            engine.updateStereoLevel(level, animateWipe = animateWipe)
-        } else if (level.isEnabled && _state.value.plan != null) {
-            switchPlaybackBackendInPlace(
-                useCinemaEngine = true,
-                directSurfaceMode = false,
-                nativeStereoLayout = StereoMode.MONO,
-            )
-        }
-    }
-
-    fun setDepthModel(model: DepthModel) {
-        val current = _state.value
-        if (model == current.depthModel) return
-        configStore.setDepthModel(model.name)
-        _state.value = current.copy(depthModel = model)
-        _depthTelemetry.value = DepthTelemetry()
-        // Different tensor sizes require new GL textures and a fresh frame queue.
-        // Defer this work for flat playback until the user actually enables 3D.
-        if (current.ai2dTo3dActive && current.plan != null) {
-            switchPlaybackBackendInPlace(useCinemaEngine = true, nativeStereoLayout = StereoMode.MONO)
-        }
-    }
-
-    /**
-     * Switches Smart 4K Super Resolution (关闭 / 智能开启) instantaneously on
-     * the live video stream with left-to-right wipe feedback.
-     */
-    fun setSuperResolutionMode(mode: SuperResolutionMode, animateWipe: Boolean = true) {
-        configStore.setSuperResolutionMode(mode.name)
-        if (_state.value.superResolutionMode == mode) return
-        _state.value = _state.value.copy(superResolutionMode = mode)
-        stereoEngine?.updateSuperResolution(mode, animateWipe = animateWipe)
-    }
-
-    /** One-tap toggle for Smart 4K Super Resolution (OFF <-> SMART). */
-    fun toggleSuperResolution() {
-        val next = if (_state.value.superResolutionMode.isEnabled) {
-            SuperResolutionMode.OFF
-        } else {
-            SuperResolutionMode.SMART
-        }
-        setSuperResolutionMode(next, animateWipe = true)
     }
 
     fun setLocked(locked: Boolean) {
@@ -999,10 +863,6 @@ class PlayerController(
     fun recenterCinema() {
         val current = _state.value
         if (current.cinemaMode) _state.value = current.copy(recenterRequest = current.recenterRequest + 1)
-    }
-
-    fun toggleCinemaMode() {
-        setCinemaMode(!_state.value.cinemaMode)
     }
 
     fun setVrFov(value: Float) {
@@ -1035,117 +895,22 @@ class PlayerController(
         _state.value = _state.value.copy(autoSkip = value)
     }
 
-    fun setForceHevcToH264(value: Boolean) {
-        if (_state.value.forceHevcToH264 == value) return
-        configStore.setForceHevcToH264(value)
-        _state.value = _state.value.copy(forceHevcToH264 = value)
-        restartCurrent()
-    }
-
-    fun setForceSdr(value: Boolean) {
-        if (_state.value.forceSdr == value) return
-        configStore.setForceSdr(value)
-        _state.value = _state.value.copy(forceSdr = value)
-        restartCurrent()
-    }
-
-    fun setDecoderMode(mode: DecoderMode) {
-        if (_state.value.decoderMode == mode) return
-        configStore.setDecoderMode(mode.name)
-        _state.value = _state.value.copy(decoderMode = mode)
-        restartCurrent()
-    }
-
-    fun setShowVideoDetails(value: Boolean) {
-        if (_state.value.showVideoDetails == value) return
-        configStore.setShowVideoDetails(value)
-        _state.value = _state.value.copy(showVideoDetails = value)
-    }
-
-    fun setDolbyVision(value: Boolean) {
-        if (_state.value.dolbyVision == value) return
-        configStore.setDolbyVision(value)
-        _state.value = _state.value.copy(dolbyVision = value)
-        restartCurrent()
-    }
-
-    fun setUseNasLocal(value: Boolean) {
-        if (_state.value.useNasLocal == value) return
-        configStore.setUseNasLocal(value)
-        _state.value = _state.value.copy(useNasLocal = value)
-        if (_state.value.plan != null) {
-            restartCurrent()
-        } else {
-            val itemGuid = lastRequestedItemGuid
-            if (!itemGuid.isNullOrBlank() &&
-                (_state.value.phase == PlayerPhase.ERROR || _state.value.phase == PlayerPhase.LOADING)
-            ) {
-                play(
-                    itemGuid = itemGuid,
-                    sourceIndex = lastRequestedSourceIndex,
-                    preferredFormat = _state.value.format,
-                    audioGuid = _state.value.selectedAudioGuid,
-                )
-            }
-        }
-    }
-
-    private fun restartCurrent() {
-        val plan = _state.value.plan ?: return
-        val positionSec = (_progress.value.positionMs / 1000L).toInt()
-        play(
-            itemGuid = plan.itemGuid,
-            sourceIndex = plan.sourceIndex,
-            startPositionSec = positionSec,
-            preferredFormat = _state.value.format,
-            subtitleGuid = _state.value.selectedSubtitleGuid,
-            autoSubtitle = !_state.value.subtitlesDisabled,
-            audioGuid = _state.value.selectedAudioGuid,
-            preferredQuality = selectedQuality,
-        )
-    }
-
-    fun selectQuality(option: PlaybackQualityOption) {
-        setWeakNetworkEnabled(false)
-        val plan = _state.value.plan ?: return
-        if (plan.isOffline || plan.selectedQualityId == option.id) {
-            _state.value = _state.value.copy(panel = PlayerPanel.CONTROLS)
-            return
-        }
-        _state.value = _state.value.copy(panel = PlayerPanel.CONTROLS)
-        play(
-            itemGuid = plan.playInfo.guid.ifBlank { plan.itemGuid },
-            sourceIndex = plan.sourceIndex,
-            startPositionSec = (_progress.value.positionMs / 1000L).toInt(),
-            preferredFormat = _state.value.format,
-            subtitleGuid = _state.value.selectedSubtitleGuid,
-            autoSubtitle = !_state.value.subtitlesDisabled,
-            audioGuid = _state.value.selectedAudioGuid,
-            preferredQuality = option,
-        )
-    }
-
     fun setPanel(panel: PlayerPanel) {
         _state.value = _state.value.copy(panel = if (_state.value.panel == panel) PlayerPanel.CONTROLS else panel)
-    }
-
-    fun toggleHud() {
-        _state.value = _state.value.copy(hudVisible = !_state.value.hudVisible)
     }
 
     fun selectEpisode(index: Int) {
         val plan = _state.value.plan ?: return
         val episode = plan.episodes.getOrNull(index) ?: return
-        if (plan.isOffline) {
-            if (index == plan.currentIndex || !episode.guid.startsWith(OfflineMedia.PREFIX)) return
-            reportProgress(force = true)
-        }
+        if (index == plan.currentIndex || episode.guid.isBlank()) return
+        if (plan.isOffline && !episode.guid.startsWith(OfflineMedia.PREFIX)) return
+        reportProgress(force = true)
         play(
             itemGuid = episode.guid,
             sourceIndex = if (plan.isOffline) 0 else -1,
-            // Re-read the target's saved position, including a visit earlier in this session.
-            startPositionSec = if (plan.isOffline) null else episode.watchedTs,
-            preferredFormat = _state.value.format,
+            // The episode list may predate the last seek or the last visit to this item.
+            startPositionSec = null,
+            preferredFormat = _state.value.formatSelection,
             autoSubtitle = !plan.isOffline || !_state.value.subtitlesDisabled,
         )
     }
@@ -1166,13 +931,16 @@ class PlayerController(
 
     fun selectSource(index: Int) {
         val plan = _state.value.plan ?: return
-        if (plan.isOffline || index == plan.sourceIndex) return
+        if (!_state.value.canSelectSource || index == plan.sourceIndex) return
+        if (plan.sourceOptions.isEmpty()) {
+            if (index !in plan.videoTracks.indices) return
+        } else if (plan.sourceOptions.none { it.index == index }) return
         play(
-            itemGuid = plan.playInfo.guid,
+            itemGuid = plan.playInfo.guid.ifBlank { plan.itemGuid },
             sourceIndex = index,
+            autoSubtitle = !_state.value.subtitlesDisabled,
             startPositionSec = (_progress.value.positionMs / 1000L).toInt(),
-            preferredFormat = _state.value.format,
-            preferredQuality = null,
+            preferredFormat = _state.value.formatSelection,
         )
     }
 
@@ -1212,10 +980,9 @@ class PlayerController(
                     itemGuid = plan.itemGuid,
                     sourceIndex = plan.sourceIndex,
                     startPositionSec = (_progress.value.positionMs / 1000L).toInt(),
-                    preferredFormat = _state.value.format,
+                    preferredFormat = _state.value.formatSelection,
                     autoSubtitle = false,
                     audioGuid = _state.value.selectedAudioGuid,
-                    preferredQuality = selectedQuality,
                 )
             }
             return
@@ -1244,11 +1011,10 @@ class PlayerController(
             itemGuid = plan.itemGuid,
             sourceIndex = plan.sourceIndex,
             startPositionSec = (_progress.value.positionMs / 1000L).toInt(),
-            preferredFormat = _state.value.format,
+            preferredFormat = _state.value.formatSelection,
             subtitleGuid = track.guid,
             autoSubtitle = false,
             audioGuid = _state.value.selectedAudioGuid,
-            preferredQuality = selectedQuality,
         )
     }
 
@@ -1273,12 +1039,11 @@ class PlayerController(
             itemGuid = plan.itemGuid,
             sourceIndex = plan.sourceIndex,
             startPositionSec = (_progress.value.positionMs / 1000L).toInt(),
-            preferredFormat = _state.value.format,
+            preferredFormat = _state.value.formatSelection,
             subtitleGuid = _state.value.selectedSubtitleGuid,
             autoSubtitle = !_state.value.subtitlesDisabled,
             audioGuid = track.guid,
             forceCompatibleTranscode = plan.isTranscoding,
-            preferredQuality = selectedQuality,
         )
     }
 
@@ -1343,16 +1108,23 @@ class PlayerController(
         generation++
         prepareJob?.cancel()
         lastRequestedItemGuid = null
-        selectedQuality = null
         synchronized(this) { attachedSurfaces.clear() }
-        val keepFormat = _state.value.format
         releasePlayerInternal()
         _progress.value = PlayerProgressState()
-        _state.value = buildPersistedState(format = keepFormat)
+        _state.value = buildPersistedState()
     }
 
-    fun onStageDisposed() {
-        detachStage()
+    fun onStageDisposed() = onStageDisposed(null)
+
+    internal fun onStageDisposed(mount: StageMount?) {
+        when (synchronized(this) { attachedSurfaces.disposeStage(mount, _state.value) }) {
+            StageRemoval.IGNORE -> Unit
+            StageRemoval.RETURN_TO_WINDOW -> {
+                onBackground()
+                setCinemaMode(false)
+            }
+            StageRemoval.STOP -> stop()
+        }
     }
 
     fun onWindowDisposed() {
@@ -1387,6 +1159,7 @@ class PlayerController(
                 client = proxy.sharedRelayClient(), cloudProbeClient = proxy.cloudProbeClient(),
                 primary = plan.target, fallback = plan.fallbackTarget,
             )
+            directRoute = factory.sessionState.route.opened
             val file = plan.originalFile
             val session = AppGraph.currentAccount()
             if (file == null || session == null || plan.target.isCloudDirect || plan.isTranscoding) factory
@@ -1416,7 +1189,6 @@ class PlayerController(
         plan: PlaybackPlan,
         startPosMs: Long,
         volume: Float,
-        stereoLevel: Stereo3DLevel,
         currentGeneration: Int,
         directSurfaceMode: Boolean = false,
         directDataSourceFactory: androidx.media3.datasource.DataSource.Factory? = null,
@@ -1428,7 +1200,6 @@ class PlayerController(
         val startPaused = !playback.shouldPlay
         val engine = Stereo2D3DPlaybackEngine(
             context = appContext,
-            depthModel = _state.value.depthModel,
             startPaused = startPaused,
             listener = object : Stereo2D3DPlaybackListener {
                 override fun onPrepared(durationMs: Long, videoWidth: Int, videoHeight: Int) {
@@ -1484,7 +1255,6 @@ class PlayerController(
                             playing = false,
                             endedWithNext = hasNext,
                             panel = PlayerPanel.CONTROLS,
-                            hudVisible = true,
                         )
                     }
                 }
@@ -1521,17 +1291,15 @@ class PlayerController(
                     )
                 }
 
-                override fun onTelemetry(telemetry: DepthTelemetry) {
-                    if (currentGeneration != generation) return
-                    if (_depthTelemetry.value != telemetry) {
-                        _depthTelemetry.value = telemetry
+                override fun onVideoDecoderChanged(name: String) {
+                    scope.launch {
+                        if (currentGeneration == generation) _state.value = _state.value.copy(videoDecoderName = name)
                     }
                 }
 
-                override fun onSrTelemetry(telemetry: SrTelemetry) {
-                    if (currentGeneration != generation) return
-                    if (_srTelemetry.value != telemetry) {
-                        _srTelemetry.value = telemetry
+                override fun onAudioDecoderChanged(name: String) {
+                    scope.launch {
+                        if (currentGeneration == generation) _state.value = _state.value.copy(audioDecoderName = name)
                     }
                 }
 
@@ -1610,15 +1378,6 @@ class PlayerController(
                     _ambientLight.value = sample
                 }
 
-                override fun onSmartSrProfile(profile: SmartSrProfile) {
-                    scope.launch {
-                        if (currentGeneration != generation) return@launch
-                        if (_state.value.smartSrProfile != profile) {
-                            _state.value = _state.value.copy(smartSrProfile = profile)
-                        }
-                    }
-                }
-
                 override fun onAudioTracksDiscovered(
                     tracks: List<com.yingqiao.bridge.domain.model.AudioTrack>,
                     selectedIndex: Int,
@@ -1651,19 +1410,14 @@ class PlayerController(
             volume = volume,
             brightness = _state.value.brightness,
             speed = _state.value.speed,
-            stereoLevel = stereoLevel,
-            superResolutionMode = _state.value.superResolutionMode,
-            preferDolbyVisionDecoder = _state.value.dolbyVision,
             sourceColorTransferHint = track?.colorTransfer.orEmpty(),
             sourceBitDepthHint = track?.bitDepth ?: 8,
-            isAnimeContentHint = plan.isAnimeContentHint,
             nativeStereoContent = nativeStereoLayout != StereoMode.MONO,
             nativeStereoLayout = nativeStereoLayout,
             hdrBrightness = _state.value.hdrBrightness,
             videoSaturation = _state.value.videoSaturation,
             videoContrast = _state.value.videoContrast,
             highNitsClip = _state.value.highNitsClip,
-            subtitle3DDistance = _state.value.subtitle3DDistance,
             subtitleSettings = _state.value.subtitleSettings,
             directSurfaceMode = directSurfaceMode,
             directDataSourceFactory = directDataSourceFactory,
@@ -1689,6 +1443,8 @@ class PlayerController(
         val volume = _state.value.volume
         clearPriority()
         val nextGen = ++generation
+        directRoute = null
+        _state.value = _state.value.copy(videoDecoderName = "", audioDecoderName = "", colorPipelineLabel = "")
         val isHls = plan.target.isHlsStream
         if (!useCinemaEngine) {
             readAhead?.close()
@@ -1718,7 +1474,6 @@ class PlayerController(
                     plan = plan,
                     startPosMs = resumePosMs,
                     volume = volume,
-                    stereoLevel = if (directSurfaceMode) Stereo3DLevel.OFF else _state.value.stereo3DLevel,
                     currentGeneration = nextGen,
                     directSurfaceMode = directSurfaceMode,
                     directDataSourceFactory = playbackDataSource(plan, isHls),
@@ -1748,7 +1503,7 @@ class PlayerController(
             _state.value = _state.value.copy(
                 phase = PlayerPhase.ERROR,
                 playing = false,
-                error = error.message ?: "切换播放引擎失败",
+                error = if (plan.isOffline) OFFLINE_UNAVAILABLE else error.message ?: "切换播放引擎失败",
             )
         }
     }
@@ -1827,7 +1582,6 @@ class PlayerController(
                         playing = false,
                         endedWithNext = hasNext,
                         panel = PlayerPanel.CONTROLS,
-                        hudVisible = true,
                     )
                 }
             }
@@ -1881,7 +1635,7 @@ class PlayerController(
                             itemGuid = activePlan.itemGuid,
                             sourceIndex = activePlan.sourceIndex,
                             startPositionSec = resumeSec,
-                            preferredFormat = _state.value.format,
+                            preferredFormat = _state.value.formatSelection,
                             subtitleGuid = _state.value.selectedSubtitleGuid,
                             autoSubtitle = !_state.value.subtitlesDisabled,
                             audioGuid = _state.value.selectedAudioGuid,
@@ -1889,11 +1643,14 @@ class PlayerController(
                         )
                         return@launch
                     }
-                    _state.value = _state.value.copy(
-                        phase = PlayerPhase.ERROR,
-                        playing = false,
-                        error = "播放失败（错误码 ${error.code}）",
-                    )
+                    if (activePlan?.isOffline == true) {
+                        // Cypress error categories do not establish codec or container support.
+                        showOfflineFailure(currentGeneration, activePlan, OfflinePlaybackFailure(error.code))
+                    } else {
+                        _state.value = _state.value.copy(
+                            phase = PlayerPhase.ERROR, playing = false, error = "播放失败（错误码 ${error.code}）",
+                        )
+                    }
                 }
             }
         })
@@ -1907,7 +1664,7 @@ class PlayerController(
                 "Cinema4K engine error: ${error.message} (kind=${error.kind}, http=${error.httpStatusCode})",
             )
             val activePlan = _state.value.plan
-            if (activePlan != null &&
+            if (activePlan != null && !activePlan.isOffline &&
                 error.kind == PlaybackErrorKind.HLS_MISMATCH &&
                 error.resolvedHlsTarget != null &&
                 !hlsUpgradeAttempted
@@ -1936,7 +1693,7 @@ class PlayerController(
             ) {
                 transcodeRecoveryCount = 0
             }
-            if (activePlan != null &&
+            if (activePlan != null && !activePlan.isOffline &&
                 shouldRecoverTranscodeSession(
                     isTranscoding = activePlan.isTranscoding,
                     errorKind = error.kind,
@@ -1956,13 +1713,12 @@ class PlayerController(
                     itemGuid = activePlan.itemGuid,
                     sourceIndex = activePlan.sourceIndex,
                     startPositionSec = resumeSec,
-                    preferredFormat = _state.value.format,
+                    preferredFormat = _state.value.formatSelection,
                     subtitleGuid = _state.value.selectedSubtitleGuid,
                     autoSubtitle = !_state.value.subtitlesDisabled,
                     audioGuid = _state.value.selectedAudioGuid,
                     forceCompatibleTranscode = true,
                     preserveTranscodeRecovery = true,
-                    preferredQuality = selectedQuality,
                 )
                 return@launch
             }
@@ -1976,7 +1732,7 @@ class PlayerController(
                     itemGuid = activePlan.itemGuid,
                     sourceIndex = activePlan.sourceIndex,
                     startPositionSec = resumeSec,
-                    preferredFormat = _state.value.format,
+                    preferredFormat = _state.value.formatSelection,
                     subtitleGuid = _state.value.selectedSubtitleGuid,
                     autoSubtitle = !_state.value.subtitlesDisabled,
                     audioGuid = _state.value.selectedAudioGuid,
@@ -1987,11 +1743,43 @@ class PlayerController(
             clearPriority()
             readAhead?.close()
             readAhead = null
-            _state.value = _state.value.copy(
-                phase = PlayerPhase.ERROR,
-                playing = false,
-                error = error.message,
-            )
+            if (activePlan?.isOffline == true) {
+                showOfflineFailure(currentGeneration, activePlan, error.offlineFailure)
+            } else {
+                _state.value = _state.value.copy(phase = PlayerPhase.ERROR, playing = false, error = error.message)
+            }
+        }
+    }
+
+    private suspend fun showOfflineFailure(
+        currentGeneration: Int, plan: PlaybackPlan, failure: OfflinePlaybackFailure,
+    ) {
+        // The engine is now idle and may report zero. Preserve the last confirmed position.
+        if (prepared) reportProgress(force = true)
+        prepared = false
+        val fileIssue = withContext(Dispatchers.IO) {
+            runCatching { OfflineMedia.playbackFileIssue(plan.itemGuid) }.getOrNull()
+        }
+        if (currentGeneration != generation) return
+        val canRetry = fileIssue == null && failure.reason == OfflinePlaybackFailure.Reason.AUDIO &&
+            stereoEngine?.canRetryAudio == true
+        _state.value = _state.value.copy(
+            phase = PlayerPhase.ERROR, playing = false, canRetryAudio = canRetry,
+            error = failure.message(fileIssue, canRetry),
+        )
+    }
+
+    internal fun retryOfflineAudio() {
+        val current = _state.value
+        if (!current.canRetryAudio || current.phase != PlayerPhase.ERROR || current.plan?.isOffline != true) return
+        val engine = stereoEngine ?: return
+        seek.reset()
+        _state.value = current.copy(phase = PlayerPhase.PREPARED, error = null, canRetryAudio = false)
+        try {
+            engine.retryAudio(_progress.value.positionMs, playback.shouldPlay)
+        } catch (failed: RuntimeException) {
+            Log.w(TAG, "Offline audio retry failed", failed)
+            _state.value = current.copy(error = OFFLINE_UNAVAILABLE, canRetryAudio = false)
         }
     }
 
@@ -2205,27 +1993,19 @@ class PlayerController(
         }
     }
 
-    private fun updateNetwork(value: PlayerUiState, now: Long): Boolean {
+    private fun updateNetwork(value: PlayerUiState) {
         val plan = value.plan
         val cinema = stereoEngine
         if (plan == null || plan.isOffline || cinema == null ||
             (value.phase != PlayerPhase.PLAYING && value.phase != PlayerPhase.PREPARED)) {
             clearPriority()
-            return false
+            return
         }
         val traffic = AppGraph.downloadManager.traffic
         val snapshot = windowInfo()
         val fetching = snapshot?.needsNetwork ?: (readAhead == null && cinema.loading())
         val buffered = PlaybackNetwork.bufferMs(cinema.bufferedMs(), snapshot, value.speed)
         traffic.prioritizePlayback(PlaybackNetwork.priority(traffic.state.value.yieldDownload, fetching, buffered))
-        val enabled = value.weakNetworkEnabled && value.playing && !plan.isTranscoding &&
-            plan.selectedQualityId == PlaybackQualityOption.ORIGINAL_ID && !seek.pending &&
-            traffic.state.value.online && !AppGraph.offline.value
-        if (!weakLink.sustained(now, enabled, buffered, snapshot, value.speed)) return false
-        val tier = PlaybackNetwork.lowerTier(plan.qualityOptions, snapshot ?: return false, value.speed)
-            ?: return false
-        selectQuality(tier)
-        return true
     }
 
     private fun startPolling(currentGeneration: Int) {
@@ -2244,10 +2024,13 @@ class PlayerController(
                 val networkMs = SystemClock.elapsedRealtime()
                 if (networkMs - lastNetworkMs >= 400L) {
                     lastNetworkMs = networkMs
-                    if (updateNetwork(value, networkMs)) return@launch
+                    updateNetwork(value)
                 }
                 if (cypress == null && cinema == null) continue
-                if (value.phase == PlayerPhase.IDLE || value.phase == PlayerPhase.ERROR) continue
+                // The engine reports zero until its player exists. Keep the requested
+                // position across slow GL initialization and paused backend changes.
+                if (!prepared || value.phase == PlayerPhase.PREPARED ||
+                    value.phase == PlayerPhase.IDLE || value.phase == PlayerPhase.ERROR) continue
                 val currentProgress = _progress.value
                 val activePlan = value.plan
                 val needsTranscodeHeartbeat = activePlan != null &&
@@ -2335,7 +2118,7 @@ class PlayerController(
             return
         }
         val isTranscodeKeepAlive = keepAlive && plan.isTranscoding && !plan.playLink.isNullOrBlank()
-        if (isTranscodeKeepAlive && !prepared && !force) return
+        if (!prepared || playbackOwner != AppGraph.posters?.namespace) return
         if (positionSec < 2 && !isTranscodeKeepAlive) return
         if (!force && !isTranscodeKeepAlive && positionSec == lastReportedSec) return
         lastReportedSec = positionSec
@@ -2361,11 +2144,13 @@ class PlayerController(
         }
         val playLink = plan.playLink?.takeIf { plan.isTranscoding && it.isNotBlank() }
         val speed = _state.value.speed
-        scope.launch {
+        val guid = plan.playInfo.guid.ifBlank { plan.itemGuid }
+        val resumeSec = (playbackStartMs(currentProgress.positionMs, durationSec, replacing = false) / 1000L).toInt()
+        lastOnlineReport = reports.submit(guid, resumeSec) {
             runCatching {
                 withContext(Dispatchers.IO) {
                     repository.recordProgress(
-                        itemGuid = plan.playInfo.guid,
+                        itemGuid = guid,
                         mediaGuid = mediaGuid,
                         videoGuid = videoGuid,
                         audioGuid = audioGuid,
@@ -2391,9 +2176,14 @@ class PlayerController(
         readAhead?.close()
         readAhead = null
         val playLink = _state.value.plan?.playLink
+        val owner = playbackOwner
+        val pendingReport = lastOnlineReport
+        playbackOwner = null
+        lastOnlineReport = null
         if (!playLink.isNullOrBlank()) {
             scope.launch(Dispatchers.IO) {
-                runCatching { repository.releasePlayback(playLink) }
+                pendingReport?.join()
+                if (owner == AppGraph.posters?.namespace) runCatching { repository.releasePlayback(playLink) }
             }
         }
         pollJob?.cancel()
@@ -2409,6 +2199,7 @@ class PlayerController(
         seek.reset()
         proxyUrl?.let { runCatching { proxy.unregister(it) } }
         proxyUrl = null
+        directRoute = null
         subtitleGeneration++
         cancelAllSubtitleJobs()
         subtitlePlan = null
@@ -2416,10 +2207,10 @@ class PlayerController(
         subtitleSegmentCues.clear()
         staticSubtitleCues = emptyList()
         embeddedSubtitleActive = false
-        if (!keepError) {
+        if (keepError) {
+            _state.value = _state.value.copy(videoDecoderName = "", audioDecoderName = "")
+        } else {
             _progress.value = PlayerProgressState()
-            _depthTelemetry.value = DepthTelemetry()
-            _srTelemetry.value = SrTelemetry()
             _state.value = _state.value.copy(
                 phase = PlayerPhase.IDLE,
                 plan = null,
@@ -2429,6 +2220,8 @@ class PlayerController(
                 videoWidth = 0,
                 videoHeight = 0,
                 colorPipelineLabel = "",
+                videoDecoderName = "",
+                audioDecoderName = "",
                 locked = false,
             )
         }

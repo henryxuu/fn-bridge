@@ -3,7 +3,16 @@
     <!-- Product identity. Everything user-visible must route through these keys so a
          rename touches one file instead of the whole UI layer. -->
     <string name="app_name">FN Bridge</string>
-    <string name="client_credit">FN Bridge · PICO Space Pro</string>
+
+    <string name="offline_warning">离线播放风险</string>
+    <string name="offline_video_decoder">本机未找到对应的视频解码器，可能没有画面</string>
+    <string name="offline_video_size">原片分辨率超出本机解码范围，可能没有画面</string>
+    <string name="offline_video_profile">本机可能无法解码这段 10 位视频</string>
+    <string name="offline_audio_decoder">本机未找到匹配的音频解码器，可能没有声音</string>
+    <string name="offline_unknown_video">暂时无法确认原片视频能否离线播放</string>
+    <string name="offline_unknown_audio">暂时无法确认原片音轨能否离线播放</string>
+    <string name="offline_unknown_container">暂时无法确认本机能否读取这种文件格式</string>
+    <string name="offline_unknown_device">暂时无法确认本机的离线解码能力</string>
 
     <!-- Neutral connector copy: describes the media server, not a third-party app brand. -->
     <string name="state_connecting">正在连接媒体服务器…</string>
@@ -21,7 +30,6 @@
     <!-- Tab labels and the nouns reused as titles / fallbacks. -->
     <string name="home_tab_recommended">首页</string>
     <string name="library_title">媒体库</string>
-    <string name="search_title">搜索</string>
 
     <!-- Home screen. -->
     <string name="home_recently_played">最近播放</string>
@@ -33,7 +41,6 @@
     <string name="home_library_loading">正在加载媒体库…</string>
     <string name="home_media_movie">电影</string>
     <string name="home_btn_resume">继续播放</string>
-    <string name="home_btn_view_detail">查看详情</string>
     <string name="home_status_refreshing">刷新中…</string>
     <string name="home_account_btn">账号</string>
     <string name="home_account_host_unknown">未知</string>
@@ -51,7 +58,6 @@
 
     <!-- Library screen. -->
     <string name="library_page_summary">共 %1$d 项 · 第 %2$d/%3$d 页</string>
-    <string name="library_meta_empty">媒体库内容</string>
     <string name="library_btn_prev_page">上一页</string>
     <string name="library_btn_next_page">下一页</string>
     <string name="library_sort_created">添加日期</string>
@@ -69,11 +75,6 @@
     <string name="detail_episodes_count">共 %1$d 集</string>
     <string name="detail_episode_count_short">%1$d 集</string>
     <string name="detail_metric_resolution">清晰度</string>
-    <string name="detail_metric_resolution_unknown">自动</string>
-    <string name="detail_metric_audio">音频</string>
-    <string name="detail_metric_audio_unknown">原声</string>
-    <string name="detail_metric_genre">类型</string>
-    <string name="detail_metric_genre_unknown">影视</string>
     <string name="detail_overview_empty">暂无简介</string>
     <string name="detail_btn_play">播放</string>
     <string name="detail_btn_favorite">收藏</string>
@@ -81,15 +82,8 @@
     <string name="detail_btn_mark_watched">标记看过</string>
     <string name="detail_btn_watched">已看过</string>
     <string name="detail_dolby_vision">杜比视界 P%1$d</string>
-    <string name="detail_file_info">文件信息</string>
-    <string name="detail_source_position">当前第 %1$d / %2$d 个版本</string>
-    <string name="detail_file_location">文件位置：%1$s</string>
-    <string name="detail_file_size">文件大小：%1$s</string>
-    <string name="detail_file_spec">视频规格：%1$s</string>
-    <string name="detail_play_error">提示：%1$s</string>
 
     <!-- Search screen. -->
-    <string name="search_field_placeholder">搜索电影、剧集、演员或文件名</string>
     <string name="search_loading">正在搜索媒体库…</string>
     <string name="search_empty">没有找到相关内容</string>
     <string name="search_results_count">找到 %1$d 条结果</string>
@@ -97,72 +91,30 @@
     <string name="search_idle_hint">输入标题、演员或文件名后点击搜索或按回车。</string>
 
     <!-- Login screen. -->
-    <string name="login_title">连接你的媒体库</string>
-    <string name="login_subtitle">支持局域网 IP、域名直连或 FN ID（FN Connect）远程访问</string>
-    <string name="login_field_server">服务器地址</string>
     <string name="login_field_server_hint">服务器地址或 FN ID</string>
-    <string name="login_field_username">用户名</string>
     <string name="login_field_username_hint">飞牛账号</string>
-    <string name="login_field_password">密码</string>
     <string name="login_field_password_hint">密码</string>
-    <string name="login_field_access_code">设备访问码（仅开启时填写）</string>
-    <string name="login_field_access_code_hint">不需要可留空</string>
-    <string name="login_switch_https">HTTPS 安全连接</string>
-    <string name="login_switch_trust_all">信任自签名证书</string>
-    <string name="login_btn_connecting">正在连接服务器…</string>
-    <string name="login_btn_fn_connect">使用 FN Connect 登录</string>
-    <string name="login_btn_submit">登录</string>
-    <string name="login_fn_connect_hint">在飞牛页面验证 NAS 账号，再按提示输入动态码。</string>
-    <string name="login_btn_web_authorize">"继续到飞牛安全登录"</string>
-    <string name="login_history_empty">暂无登录记录</string>
-    <string name="login_history_title">最近登录</string>
-    <string name="login_history_collapse">收起</string>
-    <string name="login_history_expand">选择历史记录</string>
-    <string name="login_history_clear">清空全部历史</string>
 
     <!-- Login intro / license panel. -->
     <string name="login_license_header">"上游 QiaoKes/fntv-electron\nCopyright (c) 2025 Tag mig hånden\n明玄子借助 AI 移植至 PICO Space Pro，2026-12-12\n本程序按 GPLv3 提供，可按许可条款修改和再分发，不提供担保。\nhttps://github.com/mingxuanzi/FNTV-PSP\n\n"</string>
 
     <!-- Player: panel / section headings. -->
-    <string name="player_panel_settings_title">画面与播放设置</string>
-    <string name="player_panel_playback_settings">播放设置</string>
-    <string name="player_panel_playback">播放</string>
-    <string name="player_panel_advanced">高级</string>
-    <string name="player_panel_other">其他</string>
-    <string name="player_panel_hdr_color">HDR / 色彩</string>
-    <string name="player_panel_ai">AI 画质</string>
-    <string name="player_panel_ai_title">画质增强（4K 超分）</string>
-    <string name="player_panel_ai_sr">AI 超分</string>
-    <string name="player_panel_3d_depth">3D 深度</string>
-    <string name="player_panel_depth_model">深度模型</string>
+    <string name="player_panel_settings_title">播放设置</string>
     <string name="player_panel_format">画面格式</string>
     <string name="player_panel_episodes">选集</string>
-    <string name="player_panel_select_version">选择版本</string>
-    <string name="player_panel_video_quality">视频质量</string>
     <string name="player_panel_audio_subtitle">音轨与字幕</string>
     <string name="player_panel_source">片源</string>
     <string name="player_panel_subtitle_adjust">字幕调节</string>
-    <string name="player_section_audio">音轨</string>
-    <string name="player_section_subtitle">字幕</string>
     <string name="player_section_planar_3d">2D / 3D 平面</string>
     <string name="player_section_vr_formats">VR 180° / 360°</string>
     <string name="player_header_episodes">选集 · %1$s</string>
 
     <!-- Player: buttons and chips. -->
-    <string name="player_btn_play">播放</string>
-    <string name="player_btn_pause">暂停</string>
     <string name="player_btn_skip_intro">跳过片头</string>
     <string name="player_btn_skip_outro">跳过片尾</string>
-    <string name="player_btn_next_episode">下一集</string>
-    <string name="player_btn_play_next">播放下一集</string>
-    <string name="player_btn_window_playback">窗口播放</string>
-    <string name="player_btn_subtitles_audio">字幕/音轨</string>
-    <string name="player_btn_versions">版本</string>
-    <string name="player_btn_settings">设置</string>
-    <string name="player_btn_back_to_library">返回影库</string>
     <string name="player_btn_cancel_playback">取消播放</string>
     <string name="player_btn_reset_vr_hud">复位 VR 播放栏位置</string>
-    <string name="player_btn_reset_color">重置色彩</string>
+    <string name="player_btn_reset_color">恢复默认色彩</string>
     <string name="player_btn_restore_default">恢复默认</string>
     <string name="player_btn_smaller">缩小</string>
     <string name="player_btn_larger">放大</string>
@@ -174,110 +126,38 @@
     <!-- Player: slider labels, settings rows and switch copy. -->
     <string name="player_slider_brightness">画面亮度</string>
     <string name="player_slider_volume">音量</string>
-    <string name="player_slider_hdr_brightness">HDR 亮度</string>
-    <string name="player_slider_saturation">饱和度</string>
-    <string name="player_slider_contrast">对比度</string>
-    <string name="player_slider_screen_scale">巨幕尺寸</string>
     <string name="player_slider_vr_fov">VR 半球视野</string>
     <string name="player_slider_vr_distance">VR 屏幕距离</string>
-    <string name="player_row_speed">倍速</string>
-    <string name="player_row_decoder_mode">解码方式</string>
-    <string name="player_row_highlight_clip">高光裁切</string>
     <string name="player_row_vr_projection">VR180 投影方式</string>
-    <string name="player_row_planar_formats">2D / 原生 3D 平面</string>
     <string name="player_row_subtitle_font_size">字幕字号</string>
     <string name="player_row_subtitle_height">字幕高度</string>
     <string name="player_row_subtitle_delay">字幕延时</string>
     <string name="player_switch_auto_skip_intro">自动跳过片头</string>
-    <string name="player_switch_video_details">显示视频详细信息</string>
-    <string name="player_switch_dolby_vision">杜比视界直通</string>
-    <string name="player_switch_smart_sr">智能 4K 超分（GPU 神经网络）</string>
-    <string name="player_switch_nas_proxy">网盘 / STRM 走 NAS 代理</string>
-    <string name="player_switch_nas_proxy_desc">关闭时优先 302 直连；直连转圈或内网 STRM 不可达时开启</string>
+    <string name="player_switch_video_details">播放信息</string>
     <string name="player_switch_ambient_light">影片氛围光</string>
     <string name="player_switch_ambient_light_desc">让窗口周围的光色随画面变化</string>
-    <string name="player_decoder_hardware_title">硬解码</string>
-    <string name="player_decoder_hardware_desc">效率高、功耗低，推荐</string>
-    <string name="player_decoder_software_title">软解码</string>
-    <string name="player_decoder_software_desc">SDR H.264 兼容；HDR/DV 自动硬件直通</string>
     <string name="player_brightness_preset_night" formatted="false">夜间 65%</string>
     <string name="player_brightness_preset_standard" formatted="false">标准 100%</string>
     <string name="player_brightness_preset_bright" formatted="false">增亮 130%</string>
 
     <!-- Player: short state / value words reused across panels. -->
-    <string name="player_value_off">关闭</string>
-    <string name="player_clip_weak">弱</string>
-    <string name="player_clip_medium">中</string>
-    <string name="player_clip_strong">强</string>
     <string name="player_volume_muted">已静音</string>
-    <string name="player_quality_original">原画</string>
     <string name="player_subtitle_position_bottom">底部</string>
     <string name="player_subtitle_position_top">顶部</string>
-    <string name="player_subtitle_external">外挂</string>
-    <string name="player_subtitle_embedded">内嵌</string>
     <string name="player_info_none">无</string>
     <string name="player_badge_current">当前</string>
 
     <!-- Player: loading / empty / status copy. -->
     <string name="player_status_preparing">正在准备播放</string>
-    <string name="player_status_playing">正在播放</string>
-    <string name="player_loading_preparing">正在准备播放…</string>
-    <string name="player_loading_prepare_detail">正在获取播放信息、解析媒体格式并建立本地安全代理</string>
-    <string name="player_stage_loading_title">正在准备空间影院…</string>
-    <string name="player_stage_loading_error_hint">请返回影库重试，或检查服务器与播放源。</string>
     <string name="player_msg_no_episodes">当前媒体没有剧集列表</string>
-    <string name="player_msg_no_quality">暂无可选画质</string>
-    <string name="player_msg_no_sources">没有可切换的版本</string>
-    <string name="player_msg_no_audio">当前媒体未检测到可选音轨。</string>
-    <string name="player_msg_no_subtitles">当前媒体未检测到可用字幕轨道。</string>
+    <string name="player_msg_no_sources">没有可切换的片源</string>
 
     <!-- Player: hint lines under settings sections. -->
-    <string name="player_hint_software_hdr">HDR / 杜比视界片源会自动改用硬件直通，避免 NAS 转码压暗亮部。</string>
-    <string name="player_hint_hdr_neutral">0.5 为中性；HDR 亮度只影响 HDR/杜比视界片源。</string>
-    <string name="player_hint_sr_enable">开启后将从左向右扫屏对比生效，同时自适应影院实拍与动漫片源，无需手动选择子模式。</string>
-    <string name="player_hint_format">用于指定片源自身的 3D 封装或 VR 全景投影；画质增强请从播放栏左侧开启。</string>
+    <string name="player_hint_format">片源格式识别有误时，可手动选择对应的画面格式。</string>
     <string name="player_hint_vr_fov">180° 最沉浸，数值越小画面越小。</string>
-    <string name="player_quality_hint_single">当前媒体仅提供原画直出（默认最高画质）。</string>
-    <string name="player_quality_hint_multi">默认采用最高画质原画直出；网络波动时可手动切换至其他清晰度。</string>
-    <string name="player_source_hint_select">选择要播放的文件版本。</string>
-    <string name="player_audio_hint_single">当前媒体仅有 1 条音轨。</string>
-    <string name="player_audio_hint_multi">切换配音或音轨语言（转码播放会自动重新起播并保留进度）。</string>
-    <string name="player_subtitle_hint_tracks">外挂与内嵌文本字幕可即时切换，不会打断当前 4K 原画播放。</string>
-    <string name="player_3d_hint_off">原画 2D 播放，不占用 NPU 算力</string>
-    <string name="player_3d_hint_light">轻度让景深主要向窗内延展，适合字幕多或运动快的画面。</string>
-    <string name="player_3d_hint_standard">标准兼顾前后层次和人物轮廓，适合大多数影片。</string>
-    <string name="player_3d_hint_strong">强烈增加前后景的距离，遮挡边缘的变形也会更明显。</string>
-    <string name="player_depth_model_edgepad">EdgePad 512×288 · 针对宽屏视频微调，优先保持运动中的景深稳定。</string>
-    <string name="player_depth_model_zipdepth">ZipDepth 896×512 · 更密的深度采样，适合对照远景与细节。</string>
-    <string name="player_depth_model_da3">Depth Anything 3 Small 518×518 · 保留原版深度估计。</string>
-    <string name="player_depth_model_switch_note">切换会保留播放进度，首次加载需要几秒。</string>
-
-    <!-- Player: AI / 3D status badges (composed at the call site). -->
-    <string name="player_ai_2d_to_3d">实时 2D→3D</string>
-    <string name="player_ai_2d_to_3d_desc">将普通 2D 影片实时转换为立体 3D</string>
-    <string name="player_ai_4k_sr">AI 4K 超分</string>
-    <string name="player_ai_4k_sr_desc">全分辨率 GPU 神经网络 4K 超分</string>
-    <string name="player_ai_badge_3d_sr">AI 3D + 4K</string>
-    <string name="player_ai_badge_3d">3D·%1$s</string>
-    <string name="player_ai_badge_sr">4K超分</string>
-    <string name="player_ai_npu_initializing">NPU 初始化中…</string>
-    <string name="player_ai_model_unavailable">模型不可用</string>
-    <string name="player_badge_3d">3D·%1$s (%2$s)</string>
-    <string name="player_badge_3d_ms">3D·%1$s (%2$s %3$dms)</string>
-    <string name="player_badge_smart_sr">智能超分·%1$s</string>
-    <string name="player_badge_native_4k">原生 4K 精修</string>
-    <string name="player_badge_gpu_compiling">GPU 神经网络编译中…</string>
-    <string name="player_badge_loading">加载中…</string>
-    <string name="player_badge_unavailable">不可用</string>
-    <string name="player_sr_status_native_desc" formatted="false">全原生分辨率 Adreno GPU 神经网络超分（FSRCNNX-8 高速 2× 神经网络 + 4K 精修），不降采样、零掉帧，且 0% 占用 NPU 不影响空间定位</string>
-    <string name="player_sr_status_compiling">正在编译 FSRCNNX-8 GPU 神经网络着色器（仅首次需要约 0.3 秒，后续秒开）</string>
-    <string name="player_sr_status_native_4k">原生 4K 细节精修运行中 · %1$s · 无损保留全部 4K 原生像素</string>
-    <string name="player_sr_status_fallback">已自动切换 GPU 4K 细节精修（%1$s）</string>
-    <string name="player_sr_status_running">%1$s 运行中 · %2$s%3$s · %4$s（0%% NPU）</string>
+    <string name="player_source_hint_select">选择要播放的文件。</string>
 
     <!-- Player: numbers and identifiers stamped into copy at the call site. -->
-    <string name="player_episode_season_episode">第 %1$d 季 第 %2$d 集</string>
-    <string name="player_episode_season_short">S%1$d · E%2$d</string>
     <string name="player_episodes_hint">共 %1$d 集 · 当前第 %2$d 集</string>
     <string name="player_source_file">文件：%1$s</string>
     <string name="player_source_size">大小：%1$s</string>
@@ -287,29 +167,29 @@
     <string name="player_subtitle_delay_synced">0.0 秒 · 同步</string>
 
     <!-- Player: video detail rows. -->
-    <string name="player_info_title">当前视频信息</string>
+    <string name="player_info_title">当前片源</string>
     <string name="player_info_line">%1$s：%2$s</string>
-    <string name="player_info_resolution">分辨率</string>
-    <string name="player_info_codec">编码</string>
+    <string name="player_info_resolution">片源分辨率</string>
+    <string name="player_info_codec">片源编码</string>
+    <string name="player_info_video_decoder">视频解码器</string>
+    <string name="player_info_audio_decoder">音频解码器</string>
+    <string name="player_info_decoder_unknown">暂未获取</string>
     <string name="player_info_color_source">色彩源</string>
     <string name="player_info_color_pipeline">色彩管线</string>
     <string name="player_info_dolby_vision">杜比视界</string>
-    <string name="player_info_3d_level">3D 强度</string>
-    <string name="player_info_super_resolution">画质超分</string>
     <string name="player_info_transport">传输</string>
-    <string name="player_info_sr_smart_on">智能开启 (%1$s)</string>
-    <string name="player_info_3d_level_value">%1$s (%2$s)</string>
-    <string name="player_transport_transcode">兼容转码 (%1$s)</string>
+    <string name="player_transport_demo">本机演示</string>
+    <string name="player_transport_offline">本地文件 · 头显解码</string>
+    <string name="player_transport_transcode">飞牛转码 (%1$s)</string>
     <string name="player_transport_strm_direct_hls">STRM 直连 (HLS)</string>
     <string name="player_transport_strm_direct">STRM 直连</string>
     <string name="player_transport_cloud_direct_hls">云盘直连 (HLS)</string>
     <string name="player_transport_cloud_direct">云盘直连</string>
-    <string name="player_transport_strm_proxy">STRM · NAS 代理</string>
-    <string name="player_transport_cloud_proxy">云盘 · NAS 代理</string>
-    <string name="player_transport_direct_lossless">原画直出（无损）</string>
+    <string name="player_transport_strm_proxy">STRM · 经飞牛转发</string>
+    <string name="player_transport_cloud_proxy">云盘 · 经飞牛转发</string>
+    <string name="player_transport_direct">原画直放</string>
 
     <!-- ViewModel 层错误与校验文案：这些在非 Composable 里通过 AppGraph.appContext 解析 -->
-    <string name="vm_home_signed_in">已登录</string>
     <string name="vm_home_timeout">加载超时，请检查服务器连接后重试。</string>
     <string name="vm_home_no_library">没有获取到媒体库。请检查服务器地址、账号权限与网络连接。</string>
     <string name="vm_library_load_failed">加载媒体库失败</string>
@@ -327,25 +207,8 @@
     <string name="vm_login_need_password">请输入密码</string>
     <string name="vm_login_failed">登录失败</string>
     <string name="vm_login_unreachable">无法连接到服务器，请检查地址和网络</string>
-    <!-- 产品口号 -->
-    <string name="product_slogan">连接飞牛影视，开启空间观影</string>
-    <string name="player_advanced_desc">解码方式、HDR 与网络代理等一次性配置</string>
-    <string name="player_format_correction_title">画面异常？手动校正</string>
-    <string name="player_format_correction_desc">片源没有被正确识别为 3D 或全景时，在这里手动指定</string>
-    <string name="detail_download_start">离线到本地</string>
-    <string name="detail_download_progress">下载中 %1$d%%</string>
-    <string name="detail_download_paused">已暂停 %1$d%%</string>
-    <string name="detail_download_done">已下载</string>
-    <string name="detail_download_retry">下载失败 · 重试</string>
-    <string name="detail_download_hint">请保持应用运行</string>
-    <string name="detail_download_no_space">设备空间不足</string>
-    <string name="login_advanced_show">高级选项（访问码 / HTTPS）</string>
-    <string name="login_advanced_hide">收起高级选项</string>
-    <string name="about_title">关于</string>
-    <string name="about_version">FN Bridge %1$s</string>
+
     <string name="about_license_summary">本程序按 GNU 通用公共许可证第 3 版（GPLv3）分发，可按许可条款使用、修改和再分发，不提供任何担保。</string>
-    <string name="about_gpl_title">GPLv3 许可全文</string>
-    <string name="about_close">关闭</string>
     <string name="about_entry">关于 FN Bridge</string>
     <string name="offline_downloads">下载</string>
 </resources>

@@ -1,12 +1,7 @@
 * text=auto
 gradlew text eol=lf
 gradlew.bat text eol=crlf
-*.onnx binary
-*.data binary
-*.part0 binary
-*.part1 binary
-*.part2 binary
-app/src/main/model-parts/** binary
+*.part[0-9]* binary
 *.jar binary
 *.png binary
 *.jpg binary

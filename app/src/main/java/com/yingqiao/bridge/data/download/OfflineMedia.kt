@@ -4,10 +4,14 @@ import android.net.Uri
 import com.yingqiao.bridge.data.remote.FntvApi
 import com.yingqiao.bridge.data.remote.StreamTarget
 import com.yingqiao.bridge.data.repository.PlaybackPlan
+import com.yingqiao.bridge.data.repository.VideoFormatResolver
 import com.yingqiao.bridge.domain.model.*
 import com.yingqiao.bridge.platform.AppGraph
 import org.json.JSONArray
 import org.json.JSONObject
+
+/** Only messages explicitly prepared for the viewer can leave the local cache layer. */
+internal class OfflineOpenException(val reason: String) : IllegalStateException(reason)
 
 /** No session secrets, URL or file path is persisted. Only stable track IDs identify local text. */
 internal object OfflineMedia {
@@ -75,12 +79,9 @@ internal object OfflineMedia {
                 api.getStreamList(entry.mediaGuid, forDownload = true)
             } else list
         }
-        val file = streams.files.firstOrNull { it.guid == entry.sourceId }
-            ?: error("未读到所选片源，请检查连接")
-        check(file.size == entry.bytesTotal && file.canPlay) { "片源已变化或无读取权限" }
-        check(file.fileName.substringAfterLast('.').lowercase() !in setOf("strm", "m3u8", "iso", "url"))
+        val file = streams.downloadFile(entry) ?: error("所选片源已变化或无读取权限")
         val candidates = streams.subtitleStreams.filter {
-            it.mediaGuid == entry.sourceId || (it.mediaGuid.isBlank() && streams.files.size == 1)
+            it.mediaGuid == entry.sourceId || (it.mediaGuid.isBlank() && streams.singleFile)
         }
         val extras = AppGraph.downloadStore.sidecars.save(entry, candidates) { id ->
             if (owned(entry) && api === AppGraph.authRepository.currentApi() && !AppGraph.configStore.offlineMode)
@@ -110,15 +111,15 @@ internal object OfflineMedia {
     }
 
     fun snapshot(streams: FntvApi.StreamList, id: String, extras: List<SubtitleTrack> = emptyList()): String {
-        val video = streams.videoStreams.firstOrNull { it.mediaGuid == id }
+        val video = streams.fileVideos.firstOrNull { it.mediaGuid == id }
         val audio = JSONArray()
         val subtitles = JSONArray()
-        streams.audioStreams.filter { it.mediaGuid == id || (it.mediaGuid.isBlank() && streams.files.size == 1) }.forEach {
+        streams.audioStreams.filter { it.mediaGuid == id || (it.mediaGuid.isBlank() && streams.singleFile) }.forEach {
             audio.put(JSONObject().put("id", it.guid).put("name", it.title).put("lang", it.language)
                 .put("codec", it.codecName).put("channels", it.channels).put("default", it.isDefault))
         }
         streams.subtitleStreams.filter {
-            !it.isExternal && (it.mediaGuid == id || (it.mediaGuid.isBlank() && streams.files.size == 1))
+            !it.isExternal && (it.mediaGuid == id || (it.mediaGuid.isBlank() && streams.singleFile))
         }.forEach {
             subtitles.put(JSONObject().put("id", it.guid).put("name", it.title).put("lang", it.language)
                 .put("format", it.format).put("bitmap", it.isBitmap))
@@ -136,10 +137,11 @@ internal object OfflineMedia {
     }
 
     fun plan(key: String, audioId: String?, subId: String?, autoSub: Boolean): PlaybackPlan {
-        val entry = AppGraph.downloadStore.find(key.removePrefix(PREFIX))?.takeIf(::owned)
-            ?: error("该缓存不属于当前账号或已删除")
-        val file = AppGraph.downloadManager.localFileOrNull(entry) ?: error("本地文件不完整，请检查下载")
         val store = AppGraph.downloadStore
+        val entry = store.find(key.removePrefix(PREFIX))?.takeIf(::owned)
+            ?: throw OfflineOpenException("该缓存不属于当前账号或已删除")
+        val file = AppGraph.downloadManager.localFileOrNull(entry)
+            ?: throw OfflineOpenException(store.playbackFileIssue(entry)?.message ?: OFFLINE_UNAVAILABLE)
         val catalog = AppGraph.posters?.catalog
         val episodes = localSeason(entry, store.list(), { owned(it) && ready(it, AppGraph.downloadManager) },
             { catalog?.get(it) })
@@ -148,6 +150,14 @@ internal object OfflineMedia {
             id in entry.sidecarIds && store.sidecars.exists(entry, id)
         }
         return plan.copy(episodes = episodes, currentIndex = episodes.indexOfFirst { it.guid == key }.coerceAtLeast(0))
+    }
+
+    /** Recheck the same owned file if it disappeared or changed during playback. */
+    fun playbackFileIssue(key: String): OfflineFileIssue? {
+        if (!key.startsWith(PREFIX)) return null
+        val store = AppGraph.downloadStore
+        val entry = store.find(key.removePrefix(PREFIX))?.takeIf(::owned) ?: return null
+        return store.playbackFileIssue(entry)
     }
 
     fun readSubtitle(key: String, id: String): String? {
@@ -179,8 +189,9 @@ internal object OfflineMedia {
             itemGuid = PREFIX+e.id, playInfo = PlayInfo(e.mediaGuid, mediaGuid=e.sourceId, durationSec=v.durationSec),
             videoTracks=listOf(v), audioTracks=audio, subtitleTracks=subs,
             streamInfo=StreamInfo(v, audio, subs), target=StreamTarget(url, emptyMap(), false, 0, e.fileName),
-            episodes=emptyList(), currentIndex=0, format=com.yingqiao.bridge.data.repository.VideoFormatResolver.resolve(
+            episodes=emptyList(), currentIndex=0, format=VideoFormatResolver.resolve(
                 VideoFormat.AUTO, e.fileName, v.width, v.height, v.codecName), sourceIndex=0,
+            vrProjection=VideoFormatResolver.resolveVrProjection(e.fileName),
             title=e.title, subtitle="离线 · 原画", startPositionSec=e.positionSec, durationSec=v.durationSec,
             skipStartSec=null, skipEndSec=null, selectedSubtitleGuid=sub?.guid.orEmpty(),
             selectedAudioGuid=audio.find { it.guid == audioId }?.guid ?: audio.find { it.isDefault }?.guid.orEmpty(),

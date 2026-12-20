@@ -2,6 +2,7 @@ package com.yingqiao.bridge
 
 import com.yingqiao.bridge.data.download.*
 import com.yingqiao.bridge.data.local.OfflineCatalog
+import com.yingqiao.bridge.data.remote.FntvApi
 import com.yingqiao.bridge.data.repository.AuthRepositoryImpl
 import com.yingqiao.bridge.domain.model.*
 import com.yingqiao.bridge.ui.LibraryAction
@@ -73,6 +74,35 @@ class LibraryModeTest {
         assertFalse(source.copy(fileSize=0).cacheable())
         assertFalse(source.copy(canPlay=false).cacheable())
         assertFalse(source.copy(mediaGuid="").cacheable())
+        assertTrue(source.copy(playError = "建议转码").cacheable())
+        assertFalse(source.copy(fileName = "", filePath = "/media/film.strm").cacheable())
+    }
+
+    @Test fun downloadRechecksTheStableIdAfterReorderingWithoutBorrowingAnotherFile() {
+        val selected = copyOf("movie", "b")
+        val other = StreamFileInfo("a", fileName = "t.mkv", size = 100)
+        val file = other.copy(guid = "b", playError = "建议转码")
+        fun match(vararg files: StreamFileInfo) = FntvApi.StreamList(files = files.toList()).downloadFile(selected)
+        assertEquals(file, match(other, file))
+        assertEquals(file, match(file, other))
+        assertNull(match(other))
+        assertNull(match(other, file.copy(canPlay = false)))
+        assertNull(match(file.copy(size = 99)))
+        assertNull(match(file.copy(fileName = "", path = "/library/t.STRM")))
+    }
+
+    @Test fun anonymousFileRequiresMatchingTrackNameSizeAndUnambiguousOwnership() {
+        val selected = copyOf("movie", "b")
+        val anonymous = StreamFileInfo("", path = "/media/t.mkv", size = 100)
+        val track = VideoTrack("v", "b")
+        val single = FntvApi.StreamList(videoStreams = listOf(track), files = listOf(anonymous))
+        assertEquals(anonymous.copy(guid = "b"), single.downloadFile(selected))
+        assertNull(single.downloadFile(selected.copy(fileName = "different.mkv")))
+        assertNull(single.downloadFile(selected.copy(bytesTotal = 200)))
+        assertNull(single.downloadFile(selected.copy(sourceId = "a")))
+        assertNull(single.copy(videoStreams = emptyList()).downloadFile(selected))
+        assertNull(single.copy(videoStreams = listOf(track, VideoTrack("another", "a"))).downloadFile(selected))
+        assertNull(single.copy(files = listOf(anonymous, anonymous)).downloadFile(selected))
     }
 
     @Test fun offlineSeasonSurvivesAColdStartAndGroupsOnlyByParentAndSeason() {

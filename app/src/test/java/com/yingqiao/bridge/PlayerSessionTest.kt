@@ -5,7 +5,7 @@ import com.yingqiao.bridge.domain.usecase.SubtitleParser
 import com.yingqiao.bridge.ui.player.PlaybackIntent
 import com.yingqiao.bridge.ui.player.PlaybackSeek
 import com.yingqiao.bridge.ui.player.audioDescription
-import com.yingqiao.bridge.ui.player.playbackStartMs
+import com.yingqiao.bridge.domain.usecase.playbackStartMs
 import com.yingqiao.bridge.ui.player.trackTitle
 import com.yingqiao.bridge.ui.player.useSpatialCaptions
 import org.junit.Assert.*

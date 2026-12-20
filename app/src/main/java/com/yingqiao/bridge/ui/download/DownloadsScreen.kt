@@ -6,6 +6,9 @@ import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import com.yingqiao.bridge.domain.model.MediaType
+import com.yingqiao.bridge.domain.model.MediaSourceOption
+import com.yingqiao.bridge.domain.model.OfflineNotice
+import androidx.compose.ui.res.stringResource
 import com.yingqiao.bridge.domain.model.SubtitleTrack
 import com.yingqiao.bridge.ui.library.PosterColumns
 import com.yingqiao.bridge.data.local.OfflineCatalog
@@ -60,10 +63,30 @@ internal fun SubtitleChoices(
 }
 
 @Composable
-internal fun DownloadAction(
-    entry: DownloadEntry, label: String, tracks: List<SubtitleTrack>,
-) {
-    var confirm by remember(entry.id) { mutableStateOf(false) }
+internal fun OfflineHint(notice: OfflineNotice?) {
+    val message = when (notice) {
+        null -> return
+        OfflineNotice.VIDEO_DECODER -> R.string.offline_video_decoder
+        OfflineNotice.VIDEO_SIZE -> R.string.offline_video_size
+        OfflineNotice.VIDEO_PROFILE -> R.string.offline_video_profile
+        OfflineNotice.AUDIO_DECODER -> R.string.offline_audio_decoder
+        OfflineNotice.UNKNOWN_VIDEO -> R.string.offline_unknown_video
+        OfflineNotice.UNKNOWN_AUDIO -> R.string.offline_unknown_audio
+        OfflineNotice.UNKNOWN_CONTAINER -> R.string.offline_unknown_container
+        OfflineNotice.UNKNOWN_DEVICE -> R.string.offline_unknown_device
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (notice.risk) {
+            Text(stringResource(R.string.offline_warning), color = BrowseColors.warning,
+                fontSize = 14.sp, fontWeight = FontWeight.Medium)
+        }
+        Text(stringResource(message), color = BrowseColors.textSecondary, fontSize = 14.sp)
+    }
+}
+
+@Composable
+internal fun DownloadAction(entry: DownloadEntry, source: MediaSourceOption) {
+    var confirm by remember(entry.mediaGuid) { mutableStateOf(false) }
     var subs by remember(entry.id) { mutableStateOf(entry.sidecarIds) }
     val mgr = AppGraph.downloadManager
     val entries by mgr.entries.collectAsStateWithLifecycle()
@@ -76,6 +99,8 @@ internal fun DownloadAction(
     } else {
         val free = mgr.availableForPlayback(mgr.freeBytes)
         val choice = entry.copy(sidecarIds = subs)
+        val label = listOf(source.label, source.resolutionType).filter { it.isNotBlank() }
+            .distinct().joinToString(" · ").ifBlank { "所选片源" }
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("$label   ·   原画 ${formatFileSize(entry.bytesTotal)}   ·   可用 ${formatFileSize(free).ifBlank { "0 B" }}",
                 color = BrowseColors.textPrimary, fontSize = 15.sp)
@@ -83,7 +108,8 @@ internal fun DownloadAction(
             if (entry.bytesTotal > 15L * 1024 * 1024 * 1024) {
                 Text("该版本超过 15 GB，请确认存储空间和网络流量", color = BrowseColors.textPrimary, fontSize = 15.sp)
             }
-            SubtitleChoices(tracks, subs) { subs = it }
+            OfflineHint(source.offlineNotice)
+            key(entry.id) { SubtitleChoices(source.subtitles, subs) { subs = it } }
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (fitsBatch(listOf(choice), free)) TransferButton(choice, true)
                 else Text("存储空间不足", color = BrowseColors.danger)
@@ -212,7 +238,7 @@ internal fun DownloadsScreen(
                     else if (list.any { !it.active }) DetailChip("管理", false, { managing = true })
                 }
             }
-            if (offline && owned.size > list.size) Text("另有 ${owned.size - list.size} 项未完成或文件不完整，恢复联网后可在下载中查看",
+            if (offline && owned.size > list.size) Text("另有 ${owned.size - list.size} 项暂不可播放，恢复联网后可在「我的下载」中查看",
                 color = BrowseColors.textSecondary, fontSize = 15.sp)
             if (active && !offline) {
                 val rate by manager.rate.collectAsStateWithLifecycle()

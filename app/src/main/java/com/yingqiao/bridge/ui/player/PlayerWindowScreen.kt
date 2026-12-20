@@ -40,7 +40,6 @@ import com.pico.spatial.core.ecs.resource.SurfaceRenderTexture
 import com.pico.spatial.core.ecs.resource.VideoMaterial
 import com.pico.spatial.core.ecs.video.CypressMediaPlayer
 import com.pico.spatial.core.ecs.video.DisplayMode
-import com.pico.spatial.core.ecs.video.VideoDimensionMode
 import com.pico.spatial.core.math.Color4
 import com.pico.spatial.core.math.EulerAngles
 import com.pico.spatial.core.math.Vector3
@@ -55,7 +54,6 @@ import com.pico.spatial.ui.foundation.window.AugmentContentAlignment
 import com.pico.spatial.ui.platform.LengthUnit
 import com.pico.spatial.ui.platform.LocalPhysicalLengthConverter
 import com.yingqiao.bridge.domain.model.StereoMode
-import com.yingqiao.bridge.domain.model.SuperResolutionMode
 import com.yingqiao.bridge.domain.model.VideoFormat
 import com.yingqiao.bridge.ui.player.components.PlayerWindowLoading
 import com.yingqiao.bridge.ui.player.components.WindowSubtitles
@@ -70,8 +68,7 @@ import kotlinx.coroutines.flow.map
 private val MovieCornerRadius = 32.dp
 
 /**
- * Planar 4K Cinema player for 2D / native SBS / native OU / 4K GPU Super Resolution
- * AND real-time AI 2D-to-3D stereo.
+ * Window playback for 2D and native 3D.
  *
  * The system window material stays behind the opaque movie. Light outside its bounds
  * belongs to [WindowLightSpill], independently of subtitle and control visibility.
@@ -124,8 +121,6 @@ fun PlayerWindowScreen(onExit: () -> Unit) {
                     lightBrightness = if (shell.ambientLightEnabled) videoBrightness else 0f,
                     player = shell.player,
                     stereoEngine = shell.stereoEngine,
-                    ai2dTo3dActive = shell.ai2dTo3dActive,
-                    superResolutionMode = shell.superResolutionMode,
                     sourceVideoWidth = shell.videoWidth,
                     sourceVideoHeight = shell.videoHeight,
                     windowWidthDp = windowWidthDp,
@@ -161,7 +156,7 @@ fun PlayerWindowScreen(onExit: () -> Unit) {
                 }
             }
         } else {
-            PlayerWindowLoading(shell.error, onExit)
+            PlayerWindowLoading(shell.error, onExit, if (shell.canRetryAudio) controller::retryOfflineAudio else null)
         }
 
         if (!shell.hasActiveBackend || shell.error != null) return@BoxWithConstraints
@@ -205,8 +200,6 @@ private fun WindowVideoSurface(
     lightBrightness: Float,
     player: CypressMediaPlayer?,
     stereoEngine: Stereo2D3DPlaybackEngine?,
-    ai2dTo3dActive: Boolean,
-    superResolutionMode: SuperResolutionMode,
     sourceVideoWidth: Int,
     sourceVideoHeight: Int,
     windowWidthDp: Dp,
@@ -277,15 +270,9 @@ private fun WindowVideoSurface(
     val (surfaceW, surfaceH) = computeCinemaSurfaceSize(
         sourceWidth = sourceVideoWidth,
         sourceHeight = sourceVideoHeight,
-        ai2dTo3dActive = ai2dTo3dActive,
-        srMode = superResolutionMode,
     )
-    val dimensionMode = if (ai2dTo3dActive) {
-        VideoDimensionMode.SIDE_BY_SIDE
-    } else {
-        format.toDimensionMode()
-    }
-    val displayMode = if (ai2dTo3dActive || format.stereo != StereoMode.MONO) {
+    val dimensionMode = format.toDimensionMode()
+    val displayMode = if (format.stereo != StereoMode.MONO) {
         DisplayMode.STEREO
     } else {
         DisplayMode.MONO
@@ -300,7 +287,7 @@ private fun WindowVideoSurface(
             Log.i(
                 "YqWindow",
                 "create Cinema4K panel=${widthMeter}x${heightMeter}m surface=${surfaceW}x${surfaceH} " +
-                    "dim=$dimensionMode disp=$displayMode ai3d=$ai2dTo3dActive sr=$superResolutionMode",
+                    "dim=$dimensionMode disp=$displayMode",
             )
             val srt = SurfaceRenderTexture(surfaceW, surfaceH, 3)
             srt.toGlobal()

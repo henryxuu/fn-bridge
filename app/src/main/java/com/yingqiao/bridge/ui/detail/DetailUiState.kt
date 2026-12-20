@@ -26,6 +26,17 @@ data class DetailUiState(
     val visibleCredits: List<Credit>
         get() = seasonCredits.ifEmpty { item?.credits.orEmpty() }
 
+    internal fun withResumePosition(seconds: Int?): DetailUiState {
+        val current = item ?: return this
+        if (seconds == null || isWatched || current.watchedTs == seconds) return this
+        return copy(item = current.copy(watchedTs = seconds))
+    }
+
+    // A cached position is a display hint. Resume from this session or a fresh
+    // server plan unless the viewer is replaying an already watched movie.
+    internal fun onlineStartSeconds(targetGuid: String): Int? =
+        if (item?.guid == targetGuid && isWatched) 0 else null
+
     internal fun selectingSeason(index: Int): DetailUiState = copy(
         selectedSeasonIndex = index, episodesLoading = true, episodes = emptyList(), seasonCredits = emptyList(),
         sourcesLoading = false, sources = emptyList(), sourcesTargetGuid = "", selectedSourceIndex = 0, error = "",

@@ -41,16 +41,13 @@ class AmbientLightSamplerTest {
     }
 
     @Test
-    fun ouReadbackStartsAtBottomAndPreservesSceneAnalysis() {
+    fun ouReadbackStartsAtBottomAndPreservesEdgeColors() {
         val sampler = AmbientLightSampler(32, 18)
         val sample = sampler.sample(frame { _, y ->
             if (y % 9 < 4) 0x00ff00 else 0xff0000
         }, StereoMode.TOP_AND_DOWN)
         assertTrue(sample.bottom.g > 3f * sample.bottom.r)
         assertTrue(sample.top.r > 3f * sample.top.g)
-        assertEquals(0.7152f, sampler.luma.first(), 0.0001f)
-        assertEquals(0.2126f, sampler.luma.last(), 0.0001f)
-        assertTrue(sampler.saturation.all { it == 1f })
     }
 
     @Test

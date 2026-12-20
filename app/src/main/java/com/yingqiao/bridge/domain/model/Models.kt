@@ -33,84 +33,6 @@ enum class VrProjectionType(val label: String, val fisheyeFovDegrees: Float = 0f
     val isFisheye: Boolean get() = this != ERP
 }
 
-enum class DecoderMode {
-    HARDWARE,
-    SOFTWARE,
-}
-
-/** Native, top-down RGB input and single-channel output dimensions. */
-enum class DepthModel(
-    val label: String,
-    val width: Int,
-    val height: Int,
-    val outputsDisparity: Boolean,
-) {
-    EDGEPAD("EdgePad", 512, 288, true),
-    ZIPDEPTH("ZipDepth", 896, 512, true),
-    DA3_SMALL("DA3 Small", 518, 518, false),
-    ;
-
-    companion object {
-        val DEFAULT = EDGEPAD
-
-        fun fromStored(value: String?): DepthModel =
-            entries.firstOrNull { it.name == value } ?: DEFAULT
-    }
-}
-
-/**
- * Curated, cinema-calibrated 2D-to-3D stereo depth presets for our V4 Hardware
- * Z-Buffered 3D Depth-Mesh renderer. Screen convergence sits at ~50–58% depth
- * so most of the scene recedes comfortably behind the window while foreground
- * subjects pop cleanly forward with zero window violation and zero jello.
- */
-enum class Stereo3DLevel(
-    val label: String,
-    val maxShift: Float,
-    val convergence: Float,
-) {
-    OFF("关闭", 0.0f, 0.56f),
-    LIGHT("轻度", 0.0080f, 0.58f),
-    STANDARD("标准", 0.0118f, 0.54f),
-    STRONG("强烈", 0.0162f, 0.50f),
-    ;
-
-    val isEnabled: Boolean get() = this != OFF
-
-    companion object {
-        fun fromStored(value: String): Stereo3DLevel =
-            entries.firstOrNull { it.name.equals(value, ignoreCase = true) } ?: STANDARD
-    }
-}
-
-/**
- * Single-switch AI 4K Super Resolution powered by full-native-resolution Adreno 840 GPU
- * neural CNNs (FSRCNNX-8 2x GPU neural network + 4K detail composite; 0% NPU load).
- */
-enum class SuperResolutionMode(
-    val label: String,
-    val description: String,
-) {
-    OFF("关闭", "原画点对点无损输出"),
-    SMART("开启", "全分辨率 GPU 神经网络 2× 超分 + 4K 细节精修（满帧流畅、零涂抹）"),
-    ;
-
-    val isEnabled: Boolean get() = this != OFF
-
-    companion object {
-        fun fromStored(value: String): SuperResolutionMode = when (value.uppercase()) {
-            "SMART", "CINEMA", "ANIME", "ON", "TRUE" -> SMART
-            else -> OFF
-        }
-    }
-}
-
-/** Passive runtime classification reported by the Smart 4K SR engine. */
-enum class SmartSrProfile(val label: String, val detail: String) {
-    CINEMA("影院 4K", "FSRCNNX-8 全分辨率 2× GPU 神经网络超分 + 4K 影院精修"),
-    ANIME("动漫 4K", "FSRCNNX-8 全分辨率 2× GPU 神经网络超分 + 动漫线稿精修"),
-}
-
 /**
  * User-selectable playback packaging. AUTO resolves from the file name and
  * stream dimensions in [VideoFormatResolver].
@@ -327,6 +249,11 @@ data class StreamFileInfo(
     val added: Long = 0,
 )
 
+enum class OfflineNotice(val risk: Boolean = false) {
+    VIDEO_DECODER(true), VIDEO_SIZE(true), VIDEO_PROFILE(true), AUDIO_DECODER(true),
+    UNKNOWN_VIDEO, UNKNOWN_AUDIO, UNKNOWN_CONTAINER, UNKNOWN_DEVICE,
+}
+
 /**
  * Playable file/version entry for a movie or episode (e.g. multiple files grouped under
  * the same episode in fnOS), combining track metadata with file path and byte size.
@@ -353,6 +280,9 @@ data class MediaSourceOption(
     val added: Long = 0,
     val audio: List<AudioTrack> = emptyList(),
     val subtitles: List<SubtitleTrack> = emptyList(),
+    val profile: String = "",
+    val wrapper: String = "",
+    val offlineNotice: OfflineNotice? = null,
 )
 
 /**

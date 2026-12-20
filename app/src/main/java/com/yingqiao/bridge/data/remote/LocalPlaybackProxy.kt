@@ -117,7 +117,7 @@ class LocalPlaybackProxy(private val http: FntvHttp) {
     fun register(target: StreamTarget, fallback: StreamTarget? = null): String {
         val port = start()
         val token = UUID.randomUUID().toString().replace("-", "")
-        sessions[token] = ProxySession(token, target, fallback)
+        sessions[token] = ProxySession(token, target, target.compatibleFallback(fallback))
         return "http://127.0.0.1:$port/play/$token"
     }
 
@@ -125,6 +125,9 @@ class LocalPlaybackProxy(private val http: FntvHttp) {
         val token = tokenOrUrl.substringAfterLast('/').substringBefore('?')
         sessions.remove(token)
     }
+
+    internal fun openedRoute(url: String) =
+        sessions[url.substringAfterLast('/').substringBefore('?')]?.route?.opened
 
     fun stop() {
         sessions.clear()
@@ -363,11 +366,16 @@ class LocalPlaybackProxy(private val http: FntvHttp) {
                     val etag = result.header("ETag")
                     val lastModified = result.header("Last-Modified")
                     val finalUrl = result.request.url.toString()
-                    val isPlaylist = isHlsMediaResponse(contentType, finalUrl)
+                    val isPlaylist = result.isSuccessful && isHlsMediaResponse(contentType, finalUrl)
+                    var reportRoute = !subResource && method == "GET" &&
+                        (result.code == 200 || result.code == 206) && !isHtmlErrorResponse(contentType)
 
                     if (isPlaylist && method != "HEAD") {
                         val text = result.body?.string().orEmpty()
                         val rewritten = rewritePlaylist(text, token, finalUrl)
+                        if (reportRoute && text.trimStart().startsWith("#EXTM3U")) {
+                            session.route.receivedMedia(attemptedFallback)
+                        }
                         val bytes = rewritten.toByteArray(Charsets.UTF_8)
                         val headerText = buildString {
                             append("HTTP/1.1 ").append(result.code).append(' ').append(result.message.ifBlank { "OK" }).append("\r\n")
@@ -404,6 +412,10 @@ class LocalPlaybackProxy(private val http: FntvHttp) {
                                         while (true) {
                                             val read = stream.read(buffer)
                                             if (read <= 0) break
+                                            if (reportRoute) {
+                                                session.route.receivedMedia(attemptedFallback)
+                                                reportRoute = false
+                                            }
                                             output.write(buffer, 0, read)
                                         }
                                     }
@@ -504,6 +516,7 @@ class LocalPlaybackProxy(private val http: FntvHttp) {
         val primary: StreamTarget,
         val fallback: StreamTarget?,
         val preferFallback: AtomicBoolean = AtomicBoolean(false),
+        val route: StreamRoute = StreamRoute(),
     )
 
     private companion object {

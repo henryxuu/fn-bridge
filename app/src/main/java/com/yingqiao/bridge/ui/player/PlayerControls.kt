@@ -1,12 +1,8 @@
 package com.yingqiao.bridge.ui.player
 
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
@@ -14,8 +10,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -26,16 +20,12 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -43,15 +33,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.PointerEventType
-import androidx.compose.ui.input.pointer.changedToDown
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -60,11 +46,11 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -75,43 +61,29 @@ import com.pico.spatial.ui.design.Button
 import com.pico.spatial.ui.design.ButtonDefaults
 import com.pico.spatial.ui.design.IconButton
 import com.pico.spatial.ui.design.IconButtonDefaults
-import com.pico.spatial.ui.design.Switch
 import com.pico.spatial.ui.design.Text
 import com.pico.spatial.ui.design.windows.SpatialPopup
 import com.pico.spatial.ui.design.windows.popup.HorizontalPlacement
 import com.pico.spatial.ui.design.windows.popup.VerticalPlacement
 import com.pico.spatial.ui.design.windows.rememberSpatialPopupPositionProvider
-import com.pico.spatial.ui.foundation.geometry.DpOffset3D
-import com.pico.spatial.ui.foundation.geometry.NormalizedPoint3D
-import com.pico.spatial.ui.foundation.hover.spatialHoverEffect
-import com.pico.spatial.ui.foundation.window.Augment
-import com.pico.spatial.ui.foundation.window.AugmentContentAlignment
 import com.yingqiao.bridge.R
-import com.yingqiao.bridge.domain.model.CloudStorageInfo
-import com.yingqiao.bridge.domain.model.DecoderMode
-import com.yingqiao.bridge.domain.model.DepthModel
-import com.yingqiao.bridge.domain.model.Stereo3DLevel
-import com.yingqiao.bridge.domain.model.SubtitleSettings
-import com.yingqiao.bridge.domain.model.SuperResolutionMode
-import com.yingqiao.bridge.domain.model.VideoFormat
-import com.yingqiao.bridge.domain.model.VrHudPosition
 import com.yingqiao.bridge.ui.common.Glyph
 import com.yingqiao.bridge.ui.common.Glyphs
-import com.yingqiao.bridge.ui.common.Pill
-import com.yingqiao.bridge.ui.common.formatFileSize
 import com.yingqiao.bridge.ui.common.formatPosition
-import com.yingqiao.bridge.ui.player.stereo2d3d.DepthAccelerator
-import com.yingqiao.bridge.ui.player.stereo2d3d.SrAccelerator
 import com.yingqiao.bridge.ui.theme.AppColors
 import com.yingqiao.bridge.ui.theme.menuSurface
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.onStart
 
+/** * Spatial-first precision seek bar:
+ * - Single [awaitEachGesture] pipeline: locks immediately on [awaitFirstDown]
+ *   with zero horizontal-slop delay and full immunity to VR hand vertical arc.
+ * - Reads live `size.width` and latest `durationMs` without restarting gestures
+ *   when HLS duration adjusts.
+ * - Commits a single clean seek on pointer release so the decoder and loopback
+ *   proxy are never flooded mid-drag.
+ */
 @Composable
 internal fun PrecisionSeekBar(
     positionMs: Long,
@@ -352,88 +324,6 @@ internal fun DockIconButton(
     }
 }
 
-@Composable
-internal fun ToolbarTextAction(
-    label: String,
-    onClick: () -> Unit,
-) {
-    Button(
-        onClick = onClick,
-        size = ButtonDefaults.Small,
-        colors = ButtonDefaults.buttonColors(
-            containerColor = AppColors.brandBlue.copy(alpha = 0.16f),
-            contentColor = AppColors.brandBlueLight,
-        ),
-    ) {
-        Text(label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-    }
-}
-
-@Composable
-internal fun DockPopupIconButton(
-    symbol: String,
-    label: String,
-    active: Boolean = false,
-    enabled: Boolean = true,
-    popupWidth: Dp,
-    onOpenChanged: (Boolean) -> Unit = {},
-    content: @Composable ColumnScope.(close: () -> Unit) -> Unit,
-) {
-    var open by remember { mutableStateOf(false) }
-    val highlighted = open || active
-    Box {
-        IconButton(
-            onClick = {
-                val next = !open
-                open = next
-                onOpenChanged(next)
-            },
-            enabled = enabled,
-            size = IconButtonDefaults.iconButtonSize(48.dp),
-            colors = IconButtonDefaults.iconButtonColors(
-                containerColor = if (highlighted) AppColors.brandBlue else Color.Transparent,
-                contentColor = if (highlighted) AppColors.onAccent else AppColors.textPrimary,
-            ),
-        ) {
-            Glyph(
-                symbol = symbol,
-                contentDescription = label,
-                size = 22.dp,
-                color = if (highlighted) AppColors.onAccent else AppColors.textPrimary,
-            )
-        }
-        if (open) {
-            SpatialPopup(
-                disableMaterialBackground = true,
-                onDismissRequest = {
-                    open = false
-                    onOpenChanged(false)
-                },
-                cornerRadius = 24.dp,
-                defaultMinHeight = 64.dp,
-                defaultMinWidth = 200.dp,
-                popupPositionProvider = rememberSpatialPopupPositionProvider(
-                    horizontalPlacement = HorizontalPlacement.center(),
-                    verticalPlacement = VerticalPlacement.above(offset = 18.dp),
-                ),
-            ) {
-                Column(
-                    modifier = Modifier
-                        .width(popupWidth)
-                        .menuSurface()
-                        .padding(horizontal = 22.dp, vertical = 18.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    content {
-                        open = false
-                        onOpenChanged(false)
-                    }
-                }
-            }
-        }
-    }
-}
-
 /**
  * Spatial-first precision slider using the same zero-slop [awaitEachGesture] drag
  * pipeline as [PrecisionSeekBar], so PICO eye-hand pinch and controller ray dragging
@@ -553,9 +443,11 @@ internal fun PrecisionSlider(
 }
 
 @Composable
-internal fun BrightnessPopupSection(controller: PlayerController) {
+internal fun BrightnessPopupSection(controller: PlayerController, showAmbientLight: Boolean) {
     val state by controller.state.collectAsStateWithLifecycle()
-    val pct = (state.brightness * 100f).roundToInt()
+    val maxBrightness = if (state.supportsVideoEffects) 1.60f else 1f
+    val brightness = state.brightness.coerceAtMost(maxBrightness)
+    val pct = (brightness * 100f).roundToInt()
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -584,8 +476,8 @@ internal fun BrightnessPopupSection(controller: PlayerController) {
     }
 
     PrecisionSlider(
-        value = state.brightness,
-        valueRange = 0.25f..1.60f,
+        value = brightness,
+        valueRange = 0.25f..maxBrightness,
         onValueChange = { controller.setBrightness(it) },
         modifier = Modifier.fillMaxWidth(),
     )
@@ -599,21 +491,22 @@ internal fun BrightnessPopupSection(controller: PlayerController) {
             stringResource(R.string.player_brightness_preset_standard) to 1.00f,
             stringResource(R.string.player_brightness_preset_bright) to 1.30f,
         ).forEach { (presetLabel, presetVal) ->
-            val selected = abs(state.brightness - presetVal) < 0.03f
+            if (presetVal > maxBrightness) return@forEach
+            val isCurrent = abs(brightness - presetVal) < 0.03f
             Button(
                 onClick = { controller.setBrightness(presetVal) },
                 size = ButtonDefaults.Small,
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = if (selected) AppColors.brandBlue else AppColors.surfaceControl,
-                    contentColor = if (selected) AppColors.onAccent else AppColors.textPrimary,
+                    containerColor = if (isCurrent) AppColors.brandBlue else AppColors.surfaceControl,
+                    contentColor = if (isCurrent) AppColors.onAccent else AppColors.textPrimary,
                 ),
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).semantics { this.selected = isCurrent },
             ) {
                 Text(presetLabel, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
             }
         }
     }
-    if (state.effectiveFormat() != VideoFormat.MV_HEVC_3D) {
+    if (showAmbientLight && state.supportsVideoEffects) {
         AdvancedSwitchRow(
             title = stringResource(R.string.player_switch_ambient_light),
             description = stringResource(R.string.player_switch_ambient_light_desc),
@@ -679,6 +572,36 @@ internal fun VolumePopupSection(controller: PlayerController) {
 }
 
 @Composable
+internal fun ToolbarActionButton(
+    label: String,
+    symbol: String?,
+    highlighted: Boolean,
+    compact: Boolean,
+    enabled: Boolean = true,
+    toggle: () -> Unit,
+) {
+    if (compact && symbol != null) {
+        IconButton(onClick = toggle, enabled = enabled, size = IconButtonDefaults.iconButtonSize(52.dp),
+            colors = IconButtonDefaults.iconButtonColors(
+                containerColor = if (highlighted) AppColors.brandBlue else Color.Transparent,
+                contentColor = if (highlighted) AppColors.onAccent else AppColors.textPrimary)) {
+            Glyph(symbol, label, size = 23.dp, color = if (highlighted) AppColors.onAccent else AppColors.textPrimary)
+        }
+    } else {
+        Button(onClick = toggle, enabled = enabled, size = ButtonDefaults.Regular,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = if (highlighted) AppColors.brandBlue else Color.Transparent,
+                contentColor = if (highlighted) AppColors.onAccent else AppColors.textPrimary)) {
+            if (symbol != null) {
+                Glyph(symbol, null, size = 21.dp, color = if (highlighted) AppColors.onAccent else AppColors.textPrimary)
+                Spacer(Modifier.width(7.dp))
+            }
+            Text(label, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+        }
+    }
+}
+
+@Composable
 internal fun ToolbarPopupAction(
     label: String,
     symbol: String? = null,
@@ -687,6 +610,7 @@ internal fun ToolbarPopupAction(
     compact: Boolean = false,
     alignStart: Boolean = false,
     popupWidth: Dp,
+    scrollKey: Any? = Unit,
     onOpenChanged: (Boolean) -> Unit = {},
     content: @Composable ColumnScope.(close: () -> Unit) -> Unit,
 ) {
@@ -700,25 +624,7 @@ internal fun ToolbarPopupAction(
         onDispose { if (open) onOpenChanged(false) }
     }
     Box {
-        if (compact && symbol != null) {
-            IconButton(onClick = toggle, enabled = enabled, size = IconButtonDefaults.iconButtonSize(52.dp),
-                colors = IconButtonDefaults.iconButtonColors(
-                    containerColor = if (highlighted) AppColors.brandBlue else Color.Transparent,
-                    contentColor = if (highlighted) AppColors.onAccent else AppColors.textPrimary)) {
-                Glyph(symbol, label, size = 23.dp, color = if (highlighted) AppColors.onAccent else AppColors.textPrimary)
-            }
-        } else {
-            Button(onClick = toggle, enabled = enabled, size = ButtonDefaults.Regular,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (highlighted) AppColors.brandBlue else Color.Transparent,
-                    contentColor = if (highlighted) AppColors.onAccent else AppColors.textPrimary)) {
-                if (symbol != null) {
-                    Glyph(symbol, null, size = 21.dp, color = if (highlighted) AppColors.onAccent else AppColors.textPrimary)
-                    Spacer(Modifier.width(7.dp))
-                }
-                Text(label, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-            }
-        }
+        ToolbarActionButton(label, symbol, highlighted, compact, enabled, toggle)
         if (open) {
             SpatialPopup(
                 disableMaterialBackground = true,
@@ -739,7 +645,7 @@ internal fun ToolbarPopupAction(
                         .width(popupWidth)
                         .heightIn(max = 560.dp)
                         .menuSurface()
-                        .verticalScroll(rememberScrollState())
+                        .verticalScroll(key(scrollKey) { rememberScrollState() })
                         .padding(horizontal = 24.dp, vertical = 20.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
