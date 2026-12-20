@@ -417,12 +417,7 @@ class PlayerController internal constructor(
         }
         if (bypassCache && retry == null) return
         val previousMs = _progress.value.positionMs
-        val initialSec = when {
-            replacing -> (previousMs / 1000L).toInt()
-            startPositionSec != null -> startPositionSec
-            sample != null || itemGuid.startsWith(OfflineMedia.PREFIX) -> null
-            else -> recentOnlinePosition(itemGuid, requestedMediaGuid)
-        }
+        val initialSec = if (replacing) (previousMs / 1000L).toInt() else startPositionSec
         playback.open(replacing)
         if (!replacing) {
             previewingOffline = previewOffline && AppGraph.debugBuild && itemGuid.startsWith(OfflineMedia.PREFIX)
@@ -499,6 +494,8 @@ class PlayerController internal constructor(
                     if (position > 0) allowOpeningSkip = false
                     position
                 }
+                val recentPositions = if (requestedSec == null && sample == null &&
+                    !actualItem.startsWith(OfflineMedia.PREFIX)) reports.recentPositions(itemGuid) else emptyMap()
                 val plan = withContext(Dispatchers.IO) {
                     check(retry == null || retry.active()) { "无法确认原片，请返回后重试" }
                     if (sample != null || itemGuid == LocalDemo.ID) {
@@ -519,6 +516,7 @@ class PlayerController internal constructor(
                         autoSubtitle = autoSubtitle,
                         forceCompatibleTranscode = forceCompatibleTranscode,
                         startTimestampSec = requestedSec ?: MediaRepository.RESUME_FROM_HISTORY,
+                        recentPositions = recentPositions,
                     )
                 }
                 if (currentGeneration != generation) return@launch

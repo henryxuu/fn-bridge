@@ -1,6 +1,7 @@
 package com.yingqiao.bridge
 
 import com.yingqiao.bridge.data.local.OfflineCatalog
+import com.yingqiao.bridge.data.local.PosterDiskCache
 import com.yingqiao.bridge.domain.model.Credit
 import com.yingqiao.bridge.domain.model.MediaItem
 import com.yingqiao.bridge.domain.model.MediaType
@@ -41,6 +42,55 @@ class OfflineCatalogTest {
         store.save(listOf(MediaItem(movie.guid,"列表"), MediaItem("b","B"), MediaItem("c","C")),false) { art }
         assertEquals("完整影片介绍", store.get(movie.guid)?.overview)
         assertEquals(2,store.recent().size)
+    }
+
+    @Test fun refreshKeepsLastPinnedArtworkUntilEachReplacementIsReady() {
+        val root = tmp.newFolder()
+        val disk = PosterDiskCache(tmp.newFolder())
+        fun ref(path: String) = OfflineCatalog.ART + disk.fileFor("fixture", path).nameWithoutExtension
+        val initial = movie.copy(stillPath = "/old-still.jpg")
+        val updated = initial.copy(poster = "/new.jpg", stillPath = "/new-still.jpg", title = "更新后的片名")
+        val catalog = OfflineCatalog(root)
+        catalog.save(listOf(initial), true, ::ref)
+        catalog.keep(movie.guid, true)
+        val old = ref(initial.poster)
+        val oldStill = ref(initial.stillPath)
+        catalog.pin(old, tmp.newFile().apply { writeText("original") })
+        catalog.pin(oldStill, tmp.newFile().apply { writeText("original still") })
+        val retained = setOf(movie.guid)
+        val json = root.listFiles()!!.single { it.extension == "json" }
+        val originalRecord = json.readText()
+        val originalFile = catalog.pinned(old)
+        OfflineCatalog(root).prune(retained)
+        assertEquals(originalRecord, json.readText())
+        assertEquals(originalFile, catalog.pinned(old))
+
+        // Repeated refreshes and a failed pin must not displace the only usable copy.
+        catalog.save(listOf(updated.copy(poster = "/unavailable.jpg")), true, ::ref)
+        catalog.save(listOf(updated), true, ::ref)
+        catalog.pin(ref(updated.poster), tmp.newFile())
+        val reopened = OfflineCatalog(root)
+        reopened.prune(retained)
+        val saved = checkNotNull(reopened.get(movie.guid))
+        assertEquals(updated.title, saved.title)
+        assertEquals(saved, reopened.recent().single())
+        assertEquals("original", reopened.pinned(saved.poster)?.readText())
+        assertEquals("original still", reopened.pinned(saved.stillPath)?.readText())
+        assertEquals(ref(updated.poster), reopened.requestedArtwork(movie.guid)?.poster)
+        assertFalse(json.readText().contains(".jpg"))
+
+        reopened.pin(ref(updated.poster), tmp.newFile().apply { writeText("replacement") })
+        val fresh = OfflineCatalog(root)
+        fresh.prune(retained)
+        val active = checkNotNull(fresh.get(movie.guid))
+        assertEquals("replacement", fresh.pinned(active.poster)?.readText())
+        assertEquals("original still", fresh.pinned(active.stillPath)?.readText())
+        assertNull(fresh.pinned(old))
+        fresh.pin(ref(updated.stillPath), tmp.newFile().apply { writeText("replacement still") })
+        fresh.prune(retained)
+        assertNull(fresh.pinned(oldStill))
+        assertEquals(fresh.requestedArtwork(movie.guid), fresh.get(movie.guid))
+        assertEquals("replacement still", fresh.pinned(ref(updated.stillPath))?.readText())
     }
 
     @Test fun scopedCatalogAndSharedArtworkHaveIndependentLifetimes() {

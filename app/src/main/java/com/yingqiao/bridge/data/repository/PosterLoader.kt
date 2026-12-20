@@ -92,8 +92,13 @@ internal class PosterLoader(
             val key = localKey(path)
             if (catalog.pinned(key) != null) return
             val file = disk.fileFor(diskNamespace, path)
-            if (!file.isFile) load(PosterRequest(path, width))
-            if (file.isFile) catalog.pin(key, file)
+            // A memory hit or a corrupt cache file cannot replace a working offline cover.
+            fun readable() = file.isFile && decode(ImageDecoder.createSource(file), 64) != null
+            if (!readable()) {
+                load(PosterRequest(path, width))
+                if (!readable()) return
+            }
+            catalog.pin(key, file)
         }
         preserveOne(item.poster, 400)
         preserveOne(item.stillPath, 1536)

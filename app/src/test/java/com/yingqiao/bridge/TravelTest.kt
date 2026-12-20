@@ -116,13 +116,13 @@ class TravelTest {
             val count = calls.incrementAndGet()
             if (count == 1) throw IOException("offline")
             Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
-                .code(if (count == 2) 503 else 206).message("test").header("Content-Range", "bytes 3-5/6")
-                .body("def".toResponseBody()).build()
+                .code(if (count == 2) 503 else 206).message("test").header("Content-Range", "bytes 0-5/6")
+                .body("abcdef".toResponseBody()).build()
         }.build()
         val manager = DownloadManager(store, client)
         manager.start(entry, "https://example.invalid/file")
         runBlocking { withTimeout(9000) { manager.entries.first { it.singleOrNull()?.status == DownloadStatus.DONE } } }
-        assertEquals(List(3) { "bytes=3-5" }, ranges)
+        assertEquals(List(3) { "bytes=0-5" }, ranges)
         assertEquals("abcdef", store.fileFor(entry).readText())
     }
     @Test fun metadataRetryAndSpaceReservation() {
@@ -130,8 +130,8 @@ class TravelTest {
         store.partFor(entry).writeText("abc")
         val client = OkHttpClient.Builder().addInterceptor { chain ->
             Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
-                .code(206).message("ok").header("Content-Range","bytes 3-5/6")
-                .body("def".toResponseBody()).build()
+                .code(206).message("ok").header("Content-Range","bytes 0-5/6")
+                .body("abcdef".toResponseBody()).build()
         }.build()
         val manager = DownloadManager(store, client)
         val attempts = AtomicInteger()

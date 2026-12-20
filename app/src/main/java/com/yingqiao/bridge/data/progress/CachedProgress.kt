@@ -63,7 +63,7 @@ internal class CachedProgress(
         val entry = downloads.entries.value.firstOrNull { it.id == id && it.status == DownloadStatus.DONE }
             ?: return null
         val key = ProgressKey.from(entry)
-        sync.remember(key, position, duration, ended)
+        sync.remember(key, position, duration, ended, previousPosition = entry.positionSec)
         return book.get(key)?.takeIf { it.pending }
     }
 

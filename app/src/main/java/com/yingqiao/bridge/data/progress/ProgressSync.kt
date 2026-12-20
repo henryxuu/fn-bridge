@@ -20,13 +20,17 @@ internal class ProgressSync(
 ) {
     private val locks = Array(32) { Mutex() }
 
-    fun remember(key: ProgressKey, position: Int, duration: Int, completed: Boolean) = synchronized(book) {
+    fun remember(
+        key: ProgressKey, position: Int, duration: Int, completed: Boolean, previousPosition: Int = 0,
+    ) = synchronized(book) {
         val old = book.get(key)
         val seconds = if (completed) 0 else position.coerceAtLeast(0)
         if (old?.local == seconds && old.completed == completed) return@synchronized
-        if (seconds == 0 && !completed && old == null) return@synchronized
+        // A legacy download can have a non-zero position without a journal or a known NAS baseline.
+        if (seconds == 0 && !completed && old == null && previousPosition <= 0) return@synchronized
         val mark = Bookmark(key, seconds, duration.takeIf { it > 0 } ?: old?.duration ?: 0,
-            old?.base, pending = true, completed = completed, awaitingReadback = old?.awaitingReadback)
+            old?.base, pending = true, completed = completed, awaitingReadback = old?.awaitingReadback,
+            writeUncertain = old?.writeUncertain == true, needsChoice = old?.needsChoice == true)
         book.save(mark)
         saveLocal(key, seconds)
     }
@@ -34,18 +38,21 @@ internal class ProgressSync(
     private fun accept(original: Bookmark, seconds: Int, duration: Int, sent: Boolean) = synchronized(book) {
         val latest = book.get(original.key)
         if (latest != null && latest != original) {
-            if (sent) book.save(latest.copy(base = seconds, pending = latest.local != seconds, awaitingReadback = null))
+            if (sent) book.save(latest.copy(base = seconds, pending = latest.local != seconds,
+                awaitingReadback = null, writeUncertain = false))
             return@synchronized
         }
         if (!cacheExists(original.key)) {
             if (latest != null) {
-                book.save(latest.copy(pending = false, awaitingReadback = null))
+                book.save(latest.copy(pending = false, awaitingReadback = null, writeUncertain = false,
+                    needsChoice = false))
                 book.removeIfSynced(original.key)
             }
             return@synchronized
         }
         val mark = original.copy(seconds = seconds, base = seconds, pending = false,
-            completed = false, duration = duration.takeIf { it > 0 } ?: original.duration, awaitingReadback = null)
+            completed = false, duration = duration.takeIf { it > 0 } ?: original.duration,
+            awaitingReadback = null, writeUncertain = false, needsChoice = false)
         book.save(mark)
         saveLocal(mark.key, seconds)
     }
@@ -76,15 +83,20 @@ internal class ProgressSync(
                 if (book.get(key) == null && !cacheExists(key)) {
                     return@withLock ResumeResult(remote.seconds, verified = true)
                 }
-                // A connection can drop between /record and its read-back. If the viewer has
-                // already sought again, the server echo only confirms the previous baseline.
-                if (mark.awaitingReadback != null) synchronized(book) {
+                val attempted = mark.awaitingReadback
+                if (attempted != null) synchronized(book) {
                     if (book.get(key) != mark) return@withLock local()
-                    val confirmed = remote.seconds == mark.awaitingReadback
-                    mark = mark.copy(base = if (confirmed) remote.seconds else mark.base, awaitingReadback = null)
+                    // Only a matching, acknowledged write can rebase a subsequent seek. If the
+                    // response was lost, the same timestamp could also be another viewer's edit.
+                    val confirmed = !mark.writeUncertain && remote.seconds == attempted
+                    val disputedSeek = !confirmed && mark.local != attempted &&
+                        remote.seconds != mark.base && remote.seconds != mark.local
+                    mark = mark.copy(base = if (confirmed) remote.seconds else mark.base,
+                        awaitingReadback = null, writeUncertain = false, needsChoice = mark.needsChoice || disputedSeek)
                     book.save(mark)
                 }
-                if (choice != null && choice.mark == mark && choice.remote == remote.seconds) {
+                val chosen = choice != null && choice.mark == mark && choice.remote == remote.seconds
+                if (chosen) {
                     if (!useLocal) {
                         accept(mark, remote.seconds, remote.duration, false)
                         return@withLock ResumeResult(remote.seconds, verified = true)
@@ -93,11 +105,12 @@ internal class ProgressSync(
                     // still safe to retry against that value, but never against a later edit.
                     synchronized(book) {
                         if (book.get(key) != mark) return@withLock local()
-                        mark = mark.copy(base = remote.seconds)
+                        mark = mark.copy(base = remote.seconds, needsChoice = false)
                         book.save(mark)
                     }
                 }
-                when (val merge = mark.decide(remote.seconds)) {
+                val stale = choice != null && !chosen && mark.pending && mark.local != remote.seconds
+                when (val merge = if (stale) Merge.ASK else mark.decide(remote.seconds)) {
                     Merge.AGREE, Merge.PULL -> {
                         // A local start can beat a slow background history request.
                         if (merge == Merge.PULL && !canPull()) return@withLock local()
@@ -105,15 +118,26 @@ internal class ProgressSync(
                         ResumeResult(book.get(key)?.local ?: remote.seconds, verified = true)
                     }
                     Merge.KEEP -> local()
-                    Merge.ASK -> ResumeResult(mark.local, ResumeConflict(mark, remote.seconds))
+                    Merge.ASK -> synchronized(book) {
+                        if (book.get(key) != mark) return@withLock local()
+                        // A background refresh must not resolve an open or cancelled prompt.
+                        mark = mark.copy(needsChoice = true)
+                        book.save(mark)
+                        ResumeResult(mark.local, ResumeConflict(mark, remote.seconds))
+                    }
                     Merge.PUSH -> {
                         currentCoroutineContext().ensureActive()
-                        if (!service.active(key) || book.get(key) != mark) return@withLock local()
+                        if (!service.active(key)) return@withLock local()
+                        synchronized(book) {
+                            if (book.get(key) != mark) return@withLock local()
+                            mark = mark.copy(awaitingReadback = mark.local, writeUncertain = true)
+                            book.save(mark)
+                        }
                         if (service.write(mark, remote)) {
                             synchronized(book) {
                                 val latest = book.get(key) ?: return@withLock local()
-                                book.save(latest.copy(awaitingReadback = mark.local))
-                                mark = mark.copy(awaitingReadback = mark.local)
+                                book.save(latest.copy(writeUncertain = false))
+                                mark = mark.copy(writeUncertain = false)
                             }
                             if (!service.active(key)) return@withLock local()
                             val check = service.read(key)

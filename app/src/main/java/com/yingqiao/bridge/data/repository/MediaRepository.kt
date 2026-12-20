@@ -50,6 +50,7 @@ interface MediaRepository {
         startTimestampSec: Int = RESUME_FROM_HISTORY,
         preferredQuality: PlaybackQualityOption? = null,
         sourceMediaGuid: String = "",
+        recentPositions: Map<String, Int> = emptyMap(),
     ): PlaybackPlan
 
     suspend fun recordProgress(

@@ -199,7 +199,7 @@ internal fun AppRoot(
                 for (guid in guids) {
                     if (loader !== AppGraph.posters || !AppGraph.canConnect()) break
                     try {
-                        val saved = loader.catalog.get(guid)
+                        val saved = loader.catalog.requestedArtwork(guid)
                         if (saved != null && loader.catalog.pinned(saved.poster) != null &&
                             (saved.stillPath.isBlank() || loader.catalog.pinned(saved.stillPath) != null) &&
                             saved.credits.take(12).all { it.photo.isBlank() || loader.catalog.pinned(it.photo) != null }) continue

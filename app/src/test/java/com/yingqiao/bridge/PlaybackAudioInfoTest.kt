@@ -4,6 +4,7 @@ import com.yingqiao.bridge.data.download.DownloadEntry
 import com.yingqiao.bridge.data.download.DownloadStatus
 import com.yingqiao.bridge.data.download.OfflineMedia
 import com.yingqiao.bridge.data.remote.FntvApi
+import com.yingqiao.bridge.data.repository.resolveAudioTracksForVersion
 import com.yingqiao.bridge.domain.model.AudioTrack
 import com.yingqiao.bridge.ui.common.audioSummary
 import com.yingqiao.bridge.ui.common.channelCountLabel
@@ -45,6 +46,36 @@ class PlaybackAudioInfoTest {
         assertEquals("6 声道", receivedAudioLabel("", 6))
         assertEquals("", receivedAudioLabel("", -1))
         assertEquals("", channelCountLabel(0))
+    }
+
+    @Test fun sparseFileProbeKeepsTheMatchingTracksLanguageAndExplicitLayout() {
+        val probe = AudioTrack("a", "", codecName = "eac3", channels = 6, mediaGuid = "cut")
+        val listed = listOf(original, dub.copy(guid = "a", mediaGuid = "another"))
+        val resolved = resolveAudioTracksForVersion(listed, listOf(probe), "cut")
+        assertEquals(listOf(original), resolved)
+        val playback = plan(OfflineMedia.snapshot(FntvApi.StreamList(audioStreams = resolved), "cut"))
+        val state = PlayerUiState(plan = playback, selectedAudioGuid = playback.selectedAudioGuid)
+        assertEquals("英语 · E-AC-3 · 5.1", state.selectedSourceAudioLabel())
+        // A more complete roster in stream/list keeps its order as well.
+        assertEquals(listOf(dub, original),
+            resolveAudioTracksForVersion(listOf(dub, probe), listOf(original.copy(mediaGuid = "")), "cut"))
+    }
+
+    @Test fun ambiguousOrConflictingTracksCannotSupplyMissingAudioDetails() {
+        val probe = AudioTrack("a", "", codecName = "eac3", channels = 6, mediaGuid = "cut")
+        for (other in listOf(
+            original.copy(mediaGuid = "another"), original.copy(mediaGuid = ""), original.copy(guid = "b"),
+            original.copy(channels = 2), original.copy(codecName = "aac"),
+        )) {
+            assertEquals(listOf(probe), resolveAudioTracksForVersion(listOf(other), listOf(probe), "cut"))
+        }
+        val anonymous = probe.copy(guid = "")
+        assertEquals(listOf(anonymous),
+            resolveAudioTracksForVersion(listOf(original.copy(guid = "")), listOf(anonymous), "cut"))
+        assertEquals(listOf(probe, probe),
+            resolveAudioTracksForVersion(listOf(original), listOf(probe, probe), "cut"))
+        assertEquals(listOf(probe, dub),
+            resolveAudioTracksForVersion(listOf(original, original), listOf(probe, dub), "cut"))
     }
 
     @Test fun expandedFileDetailsValidateTheSameLayoutAsSummaryAndPlayback() {

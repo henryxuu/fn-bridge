@@ -10,13 +10,10 @@ object SubtitleParser {
     private val tags = Regex("""<[^>]+>|\{[^}]*\}""")
 
     fun parse(content: ByteArray): List<SubtitleCue> {
-        val text = decode(content)
-        val cues = when {
-            text.contains("[Events]", ignoreCase = true) || text.contains("Dialogue:", ignoreCase = true) ->
-                parseAss(text)
-            text.contains("-->") -> parseSrt(text)
-            else -> emptyList()
-        }
+        val text = decode(content).removePrefix("\uFEFF")
+        // SRT and WebVTT dialogue may itself contain ASS keywords.
+        val timed = if (text.contains("-->")) parseSrt(text) else emptyList()
+        val cues = if (timed.isEmpty() && text.contains("[Events]", ignoreCase = true)) parseAss(text) else timed
         return IndexedCues(cues.sortedBy { it.startMs })
     }
 
@@ -27,7 +24,7 @@ object SubtitleParser {
     }
 
     private fun parseSrt(text: String): List<SubtitleCue> {
-        val normalized = text.replace("\r\n", "\n").replace('\r', '\n').removePrefix("\uFEFF")
+        val normalized = text.replace("\r\n", "\n").replace('\r', '\n')
         val blocks = normalized.split(Regex("\\n\\s*\\n"))
         val cues = mutableListOf<SubtitleCue>()
         blocks.forEach { block ->

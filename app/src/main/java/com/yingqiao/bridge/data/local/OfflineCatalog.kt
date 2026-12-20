@@ -47,7 +47,7 @@ internal class OfflineCatalog(
 
     @Synchronized fun pin(ref: String, source: File) {
         val target = image(ref) ?: return
-        if (target.exists() || !source.isFile || source.length() !in 1..12L*1024*1024) return
+        if (pinned(ref) != null || !source.isFile || source.length() !in 1..12L*1024*1024) return
         atomic(target) { source.copyTo(it, overwrite = true) }
         _revision.value++
     }
@@ -56,6 +56,24 @@ internal class OfflineCatalog(
     private fun JSONObject.strings(key: String) = optJSONArray(key)?.let { list ->
         (0 until list.length()).map { list.optString(it) }
     }.orEmpty()
+
+    // Only the offline copy survives disk cache eviction. Use the last pinned image
+    // until the replacement has been atomically published, including across restarts.
+    private fun JSONObject.artwork(field: String, allowFallback: Boolean): String {
+        val requested = optString(field).takeIf { image(it) != null }.orEmpty()
+        if (!allowFallback || !has("${field}Fallback") || pinned(requested) != null) return requested
+        return optString("${field}Fallback").takeIf { pinned(it) != null } ?: requested
+    }
+
+    private fun JSONObject.updateArtwork(field: String, key: String, old: JSONObject?) {
+        val requested = key.ifBlank { old?.artwork(field, allowFallback = false).orEmpty() }
+        put(field, requested)
+        if (old?.optBoolean("keep") != true) return
+        val previous = old.artwork(field, allowFallback = true)
+        if (previous != requested && pinned(requested) == null && pinned(previous) != null) {
+            put("${field}Fallback", previous)
+        }
+    }
 
     @Synchronized fun save(items: List<MediaItem>, detailed: Boolean, ref: (String) -> String) {
         fun key(path: String) = if (path.isBlank()) "" else ref(path).takeIf { image(it) != null }.orEmpty()
@@ -76,9 +94,9 @@ internal class OfflineCatalog(
                 .put("library",item.ancestorName.ifBlank { old?.optString("library").orEmpty() })
                 .put("countries",JSONArray(item.countries)).put("genres",JSONArray(item.genres))
                 .put("resolutions",JSONArray(item.resolutions)).put("audio",JSONArray(item.audioTypes))
-                .put("poster",key(item.poster).ifBlank { old?.optString("poster").orEmpty() })
-                .put("still",key(item.stillPath).ifBlank { old?.optString("still").orEmpty() })
                 .put("detail",detailed).put("keep",old?.optBoolean("keep") == true)
+            data.updateArtwork("poster", key(item.poster), old)
+            data.updateArtwork("still", key(item.stillPath), old)
             val credits = JSONArray()
             item.credits.forEach {
                 credits.put(JSONObject().put("name",it.name).put("role",it.role).put("photo",key(it.photo)))
@@ -129,10 +147,16 @@ internal class OfflineCatalog(
         art.listFiles()?.filter { it.name.matches(keyPattern) && it !in valid }?.forEach { it.delete() }
     }
 
-    @Synchronized fun get(guid: String) = read(record(guid))?.let(::decode)?.takeIf { it.guid == guid }
-    @Synchronized fun recent() = records().sortedByDescending { it.lastModified() }.mapNotNull { read(it)?.let(::decode) }
+    @Synchronized fun get(guid: String) = read(record(guid))?.let { decode(it) }?.takeIf { it.guid == guid }
+    @Synchronized fun recent() = records().sortedByDescending { it.lastModified() }.mapNotNull { file ->
+        read(file)?.let { decode(it) }
+    }
 
-    private fun decode(j: JSONObject): MediaItem? = runCatching {
+    /** A fallback can be displayed, but must not suppress a retry when connectivity returns. */
+    @Synchronized fun requestedArtwork(guid: String) =
+        read(record(guid))?.let { decode(it, allowFallback = false) }?.takeIf { it.guid == guid }
+
+    private fun decode(j: JSONObject, allowFallback: Boolean = true): MediaItem? = runCatching {
         fun ref(s: String) = s.takeIf { image(it) != null }.orEmpty()
         val a = j.optJSONArray("credits") ?: JSONArray()
         MediaItem(guid = j.getString("guid"), title = j.getString("title"), type = MediaType.valueOf(j.getString("type")),
@@ -142,7 +166,7 @@ internal class OfflineCatalog(
             tvTitle = j.optString("tv"), seasonNumber = j.optInt("season"), episodeNumber = j.optInt("episode"),
             overview = j.optString("overview"), countries = j.strings("countries"), genres = j.strings("genres"),
             resolutions = j.strings("resolutions"), audioTypes = j.strings("audio"),
-            poster = ref(j.optString("poster")), stillPath = ref(j.optString("still")),
+            poster = j.artwork("poster", allowFallback), stillPath = j.artwork("still", allowFallback),
             creditsFromParent = j.optBoolean("creditsFromParent"),
             credits = (0 until a.length()).map { i -> a.getJSONObject(i).let {
                 Credit(it.optString("name"),it.optString("role"),ref(it.optString("photo")))

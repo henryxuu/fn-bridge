@@ -20,6 +20,7 @@ internal suspend fun videoPlaybackItems(
     if (info.guid.isBlank() || info.parentGuid.isBlank()) return emptyList()
     val seen = HashSet<String>()
     var previous: ItemListPage? = null
+    var beforeSingleton: MediaItem? = null
     var page = 1
     while (true) {
         currentCoroutineContext().ensureActive()
@@ -46,8 +47,13 @@ internal suspend fun videoPlaybackItems(
             if (check.total != prior.total || check.list.map { it.guid } != prior.list.map { it.guid }) {
                 return emptyList()
             }
-            if (prior.list.last().guid == info.guid) return prior.list.takeLast(2) + items.take(1)
+            if (prior.list.last().guid == info.guid) {
+                return listOfNotNull(beforeSingleton) + prior.list.takeLast(2) + items.take(1)
+            }
             if (items.size > 1 || last) return prior.list.takeLast(1) + items.take(2)
+            // The current video occupies a page of its own. Keep the verified
+            // predecessor while checking whether a following page exists.
+            beforeSingleton = prior.list.last()
         }
         if (index >= 0 && (index < items.lastIndex || last)) {
             return items.subList((index - 1).coerceAtLeast(0), (index + 2).coerceAtMost(items.size)).toList()

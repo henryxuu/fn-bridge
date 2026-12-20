@@ -223,9 +223,9 @@ class DownloadManager(
                 val segment = source.select?.invoke() ?: Segment(source.url, source.headers, "直连")
                 val changing = lastUrl != segment.url || lastLocalClient !== segment.localClient
                 // Some fnOS ranges carry neither a strong ETag nor Last-Modified. Validate an
-                // overlap before appending across a network, client or source change.
-                val comparePrefix = changing && entry.validator.isBlank() &&
-                    (segment.localClient != null || lastLocalClient != null || offset >= 65536L)
+                // 64 KiB overlap (the entire prefix for short partials) before appending
+                // after a restart or a network, client or source change.
+                val comparePrefix = changing && offset > 0L && entry.validator.isBlank()
                 val begin = if (comparePrefix) (offset - 65536L).coerceAtLeast(0L) else offset
                 val requestEnd = minOf(begin + 16L * 1024 * 1024, total)
                 if (changing) {

@@ -14,25 +14,41 @@ internal class OnlinePlaybackReports(
     private val nowMs: () -> Long,
     private val session: () -> String?,
 ) {
-    private data class Report(val seconds: Int, val time: Long, val write: Job, val file: String)
-    private val reports = mutableMapOf<Pair<String?, String>, Report>()
+    private data class Report(val seconds: Int, val time: Long, val write: Job)
+    private class ItemReports {
+        val byFile = mutableMapOf<String, Report>()
+        var lastWrite: Job? = null
+    }
+    private val reports = mutableMapOf<Pair<String?, String>, ItemReports>()
 
     private fun Report.isCurrent(now: Long) = !write.isCompleted || now - time < 15_000L
 
     fun recentPosition(guid: String, file: String = ""): Int? =
-        reports[session() to guid]?.takeIf { (file.isBlank() || file == it.file) && it.isCurrent(nowMs()) }?.seconds
+        reports[session() to guid]?.byFile?.get(file)?.takeIf { it.isCurrent(nowMs()) }?.seconds
+
+    // Snapshot on the player thread. Only the repository knows which file a
+    // recent card or episode without an explicit file ID will actually open.
+    fun recentPositions(guid: String): Map<String, Int> {
+        val item = reports[session() to guid] ?: return emptyMap()
+        val now = nowMs()
+        return item.byFile.filterValues { it.isCurrent(now) }.mapValues { it.value.seconds }
+    }
 
     fun submit(guid: String, seconds: Int, file: String = "", send: suspend () -> Unit): Job {
         val now = nowMs()
-        reports.entries.removeAll { !it.value.isCurrent(now) }
+        reports.values.removeAll { item ->
+            item.byFile.values.removeAll { !it.isCurrent(now) }
+            item.byFile.isEmpty()
+        }
         val owner = session()
-        val key = owner to guid
-        val previous = reports[key]?.write
+        val item = reports.getOrPut(owner to guid) { ItemReports() }
+        val previous = item.lastWrite
         val write = scope.launch {
             previous?.join()
             if (owner == session()) send()
         }
-        reports[key] = Report(seconds, now, write, file)
+        item.lastWrite = write
+        item.byFile[file] = Report(seconds, now, write)
         return write
     }
 }

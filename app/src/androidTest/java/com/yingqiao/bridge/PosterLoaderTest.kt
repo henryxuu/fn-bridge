@@ -8,6 +8,7 @@ import com.yingqiao.bridge.data.local.OfflineCatalog
 import com.yingqiao.bridge.data.local.PosterDiskCache
 import com.yingqiao.bridge.data.repository.PosterLoader
 import com.yingqiao.bridge.data.repository.PosterRequest
+import com.yingqiao.bridge.domain.model.MediaItem
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.system.measureTimeMillis
@@ -65,6 +66,32 @@ class PosterLoaderTest {
         assertEquals(9, downloads.get())
         Log.i("PosterLoaderTest", "9 covers / simulated 60ms fetch: cold=${coldMs}ms disk=${warmMs}ms")
         Unit
+    }
+
+    @Test
+    fun corruptReplacementCannotDisplaceOfflineCoverAndNextFetchCanSucceed() = runBlocking {
+        val disk = PosterDiskCache(folder.root.resolve("images"))
+        val film = MediaItem("film", "Movie", poster = "old")
+        val changed = film.copy(poster = "new")
+        val bytes = cover()
+        val first = testLoader(disk) { if (it == film.poster) bytes else null }
+        first.preserve(film)
+        val old = checkNotNull(first.catalog.get(film.guid)).poster
+        assertArrayEquals(bytes, first.catalog.pinned(old)?.readBytes())
+        disk.write(disk.fileFor("test", changed.poster), byteArrayOf(1, 2, 3))
+        first.preserve(changed)
+        val retry = testLoader(disk) { bytes }
+        retry.catalog.prune(setOf(film.guid))
+        assertEquals(old, retry.catalog.get(film.guid)?.poster)
+        assertNotNull(retry.load(PosterRequest(old, 400)))
+        val next = checkNotNull(retry.catalog.requestedArtwork(film.guid)).poster
+        assertNotEquals(old, next)
+        assertNull(retry.catalog.pinned(next))
+        retry.preserve(changed)
+        retry.catalog.prune(setOf(film.guid))
+        assertEquals(next, retry.catalog.get(film.guid)?.poster)
+        assertArrayEquals(bytes, retry.catalog.pinned(next)?.readBytes())
+        assertNull(retry.catalog.pinned(old))
     }
 
     @Test

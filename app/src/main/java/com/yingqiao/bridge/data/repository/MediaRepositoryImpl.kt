@@ -148,6 +148,7 @@ class MediaRepositoryImpl(
         startTimestampSec: Int,
         preferredQuality: PlaybackQualityOption?,
         sourceMediaGuid: String,
+        recentPositions: Map<String, Int>,
     ): PlaybackPlan {
         authRepository.routes.prepareForMedia()
         val base = api()
@@ -181,6 +182,7 @@ class MediaRepositoryImpl(
         )
         val selected = videoTracks[selectedIndex]
         val history = playInfo.forPlaybackFile(selected.mediaGuid, streamList.singleFile)
+        val resumeSec = history.resumeSeconds(recentPositions)
         val resolvedSourceOptions = if (catalogOptions.isNotEmpty()) {
             catalogOptions
         } else {
@@ -398,7 +400,7 @@ class MediaRepositoryImpl(
                     resolution = requestedResolution,
                     bitrate = requestedBitrate,
                     startTimestamp = if (startTimestampSec == MediaRepository.RESUME_FROM_HISTORY) {
-                        (playbackStartMs(history.tsSec * 1000L, history.durationSec, replacing = false) / 1000L).toInt()
+                        (playbackStartMs(resumeSec * 1000L, history.durationSec, replacing = false) / 1000L).toInt()
                     } else startTimestampSec.coerceAtLeast(0),
                     audioEncoder = "aac",
                     audioGuid = audio?.guid.orEmpty(),
@@ -539,7 +541,7 @@ class MediaRepositoryImpl(
             sourceIndex = selectedIndex,
             title = title.ifBlank { "飞牛影视" },
             subtitle = subtitle,
-            startPositionSec = history.tsSec,
+            startPositionSec = resumeSec,
             durationSec = playInfo.durationSec.takeIf { it > 0 }
                 ?: currentMedia?.durationSec
                 ?: 0,
@@ -1071,8 +1073,14 @@ object MediaSourceCatalog {
 // An intentional in-player source switch supplies its own timestamp. Fresh starts
 // cannot borrow a different cut's history, even if both files belong to one movie.
 internal fun PlayInfo.forPlaybackFile(id: String, singleFile: Boolean = false): PlayInfo =
-    if (id == mediaGuid) this else copy(mediaGuid = id, videoGuid = "", audioGuid = "", subtitleGuid = "",
-        tsSec = if (singleFile && mediaGuid.isBlank()) tsSec else 0)
+    if (id == mediaGuid) this else copy(
+        mediaGuid = id, videoGuid = "", audioGuid = "", subtitleGuid = "",
+        tsSec = if (singleFile && mediaGuid.isBlank()) tsSec else 0,
+    )
+
+// A pending seek can determine the start position without becoming a server acknowledgement.
+internal fun PlayInfo.resumeSeconds(recentPositions: Map<String, Int>): Int =
+    if (mediaGuid.isBlank()) tsSec else recentPositions[mediaGuid] ?: tsSec
 
 private fun List<StreamFileInfo>.forSource(mediaGuid: String, singleSource: Boolean): StreamFileInfo? =
     firstOrNull { mediaGuid.isNotBlank() && it.guid == mediaGuid }
@@ -1098,6 +1106,37 @@ internal fun resolveAudioTracksForVersion(
         it.mediaGuid == selectedMediaGuid || (singleSource && it.mediaGuid.isBlank())
     }
     val scoped = streamInfoAudio.filter { it.mediaGuid == selectedMediaGuid || it.mediaGuid.isBlank() }
-    return if (listed.size > scoped.size) listed else scoped
+    // Keep the fuller roster and its ordering. A file probe can omit metadata
+    // already returned by stream/list, and the reverse is also possible.
+    val (tracks, extra) = if (listed.size > scoped.size) listed to scoped else scoped to listed
+    if (extra.isEmpty() || (selectedMediaGuid.isBlank() && !singleSource)) return tracks
+    val counts = tracks.groupingBy { it.guid }.eachCount()
+    val byGuid = extra.groupBy { it.guid }
+    val canRestoreDefault = tracks.none { it.isDefault } && extra.count { it.isDefault } == 1
+    return tracks.map { track ->
+        if (track.guid.isBlank() || counts[track.guid] != 1) return@map track
+        val match = byGuid[track.guid]?.singleOrNull() ?: return@map track
+        track.withAudioDetails(match, canRestoreDefault)
+    }
+}
+
+private fun AudioTrack.withAudioDetails(other: AudioTrack, canRestoreDefault: Boolean): AudioTrack {
+    fun conflicts(a: String, b: String) = a.isNotBlank() && b.isNotBlank() && !a.trim().equals(b.trim(), true)
+    if (conflicts(codecName, other.codecName) || conflicts(language, other.language) ||
+        conflicts(layout, other.layout) ||
+        (channels > 0 && other.channels > 0 && channels != other.channels) ||
+        (sampleRate > 0 && other.sampleRate > 0 && sampleRate != other.sampleRate)
+    ) return this
+    return copy(
+        // A missing title is parsed as the raw language code.
+        title = if (title.isBlank() || title.equals(language, true)) other.title.ifBlank { title } else title,
+        language = language.ifBlank { other.language },
+        codecName = codecName.ifBlank { other.codecName },
+        channels = if (channels > 0) channels else other.channels,
+        sampleRate = if (sampleRate > 0) sampleRate else other.sampleRate,
+        layout = layout.ifBlank { other.layout },
+        mediaGuid = mediaGuid.ifBlank { other.mediaGuid },
+        isDefault = isDefault || (canRestoreDefault && other.isDefault),
+    )
 }
 

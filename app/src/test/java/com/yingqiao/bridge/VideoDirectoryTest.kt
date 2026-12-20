@@ -51,6 +51,26 @@ class VideoDirectoryTest {
         }.isEmpty())
     }
 
+    @Test fun keepsBothNeighboursWhenTheCurrentPageContainsOnlyOneVideo() = runBlocking {
+        val end = videoPlaybackItems(info(501)) { page(it, total = 501).copy(total = 0) }
+        assertEquals(listOf("v500", "v501"), end.map { it.guid })
+        for (total in listOf(0, 4)) {
+            for (id in 1..4) {
+                val items = videoPlaybackItems(info(id)) { page(it, total = 4, size = 1).copy(total = total) }
+                assertEquals((maxOf(1, id - 1)..minOf(4, id + 1)).map { "v$it" }, items.map { it.guid })
+            }
+        }
+    }
+
+    @Test fun rejectsAnEditedSingletonPageWhenCheckingItsSuccessor() = runBlocking {
+        var reads = 0
+        val items = videoPlaybackItems(info(2)) {
+            val number = if (it == 2 && ++reads > 1) 4 else it
+            page(number, total = 4, size = 1).copy(total = 0)
+        }
+        assertTrue(items.isEmpty())
+    }
+
     @Test fun verifiesPageBoundaryEvenWhenTotalRemainsTheSame() = runBlocking {
         for (id in listOf(500, 501)) {
             var count = 0

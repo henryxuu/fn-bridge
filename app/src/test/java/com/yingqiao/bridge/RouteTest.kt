@@ -61,9 +61,9 @@ class RouteTest {
             seen.add("${req.url.host} ${req.header("Range")} ${req.header("X-Line")}")
             val res = Response.Builder().request(req).protocol(Protocol.HTTP_1_1).message("mock")
             when (seen.size) {
-                1 -> res.code(206).header("Content-Range","bytes 2-3/6").body("cd".toResponseBody())
+                1 -> res.code(206).header("Content-Range","bytes 0-3/6").body("abcd".toResponseBody())
                 2 -> res.code(302).header("Location","http://not-allowed.example/").body("".toResponseBody())
-                else -> res.code(206).header("Content-Range","bytes 4-5/6").body("ef".toResponseBody())
+                else -> res.code(206).header("Content-Range","bytes 0-5/6").body("abcdef".toResponseBody())
             }.build()
         }.build()
         val manager = DownloadManager(store, client)
@@ -74,7 +74,8 @@ class RouteTest {
             }
         }
         runBlocking { withTimeout(5000) { manager.entries.first { it.firstOrNull()?.status == DownloadStatus.DONE } } }
-        assertEquals(listOf("lan.example bytes=2-5 a","lan.example bytes=4-5 a","relay.example bytes=4-5 b"), seen)
+        // Check the retained bytes at startup and again on handover, not between consecutive ranges.
+        assertEquals(listOf("lan.example bytes=0-5 a","lan.example bytes=4-5 a","relay.example bytes=0-5 b"), seen)
         assertEquals("abcdef", store.fileFor(item).readText())
     }
 }

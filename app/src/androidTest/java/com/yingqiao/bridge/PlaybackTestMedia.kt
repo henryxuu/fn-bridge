@@ -6,6 +6,8 @@ import android.content.SharedPreferences
 import com.yingqiao.bridge.data.remote.StreamTarget
 import com.yingqiao.bridge.data.repository.LocalDemo
 import com.yingqiao.bridge.data.repository.MediaRepository
+import com.yingqiao.bridge.data.repository.forPlaybackFile
+import com.yingqiao.bridge.data.repository.resumeSeconds
 import com.yingqiao.bridge.data.repository.PlaybackPlan
 import com.yingqiao.bridge.data.repository.VideoFormatResolver
 import com.yingqiao.bridge.domain.model.Episode
@@ -38,7 +40,11 @@ internal class PlaybackTestPreferences(base: Context) : ContextWrapper(base), Cl
         return baseContext.getSharedPreferences(file, mode)
     }
 
-    override fun close() = files.forEach { baseContext.deleteSharedPreferences(it) }
+    override fun close() = files.forEach {
+        // Wait for outstanding apply() writes before removing this test's private preferences.
+        baseContext.getSharedPreferences(it, Context.MODE_PRIVATE).edit().commit()
+        baseContext.deleteSharedPreferences(it)
+    }
 }
 
 /** The episode list is deliberately stale. Only fresh play info reflects the last report. */
@@ -59,16 +65,18 @@ internal class PlaybackTestMedia(private val context: Context, private val demo:
         itemGuid: String, sourceIndex: Int, preferredFormat: VideoFormat,
         subtitleGuid: String, audioGuid: String, autoSubtitle: Boolean,
         forceCompatibleTranscode: Boolean, startTimestampSec: Int, preferredQuality: PlaybackQualityOption?,
-        sourceMediaGuid: String,
+        sourceMediaGuid: String, recentPositions: Map<String, Int>,
     ): PlaybackPlan {
         val episode = episodes.single { it.guid == itemGuid }
         val seconds = reports.lastOrNull { it.first == itemGuid }?.second ?: episode.watchedTs
         val name = if (sourceIndex == 1) "film.SBS.mp4" else "film.mp4"
         val plan = demo.plan(null, null, false)
         val track = plan.videoTracks.single()
+        val history = plan.playInfo.copy(guid = itemGuid, tsSec = seconds)
+            .forPlaybackFile(track.mediaGuid, singleFile = true)
         val playback = plan.copy(
-            demo = null, itemGuid = itemGuid, playInfo = plan.playInfo.copy(guid = itemGuid, tsSec = seconds),
-            startPositionSec = seconds, target = target(name), sourceIndex = sourceIndex.coerceAtLeast(0),
+            demo = null, itemGuid = itemGuid, playInfo = history,
+            startPositionSec = history.resumeSeconds(recentPositions), target = target(name), sourceIndex = sourceIndex.coerceAtLeast(0),
             format = VideoFormatResolver.resolve(VideoFormat.AUTO, name, track.width, track.height, track.codecName),
             videoTracks = listOf(track, track.copy(guid = "v2")), subtitleTracks = emptyList(),
             episodes = listOf(episode), currentIndex = 0,

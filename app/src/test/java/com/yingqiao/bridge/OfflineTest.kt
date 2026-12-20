@@ -70,6 +70,41 @@ class OfflineTest {
         assertEquals(DownloadStatus.FAILED, store.recover().single().status)
     }
 
+    @Test fun shortUnvalidatedResumeAcceptsMatchingBytesAndRejectsChangedSource() {
+        val current = ByteArray(256 * 1024) { (it % 191).toByte() }
+        for (changed in listOf(false, true)) {
+            val store = DownloadStore(tmp.newFolder())
+            val partial = current.copyOf(32 * 1024)
+            if (changed) partial[0]++
+            val paused = entry.copy(status = DownloadStatus.PAUSED, bytesTotal = current.size.toLong(),
+                bytesDone = partial.size.toLong(), positionSec = 33)
+            store.partFor(paused).writeBytes(partial)
+            store.upsert(paused)
+            var range: String? = null
+            val client = OkHttpClient.Builder().addInterceptor { chain ->
+                val req = chain.request()
+                range = req.header("Range")
+                val start = checkNotNull(range).substringAfter("=").substringBefore("-").toInt()
+                Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(206).message("Partial Content")
+                    .header("Content-Range", "bytes $start-${current.lastIndex}/${current.size}")
+                    .body(current.copyOfRange(start, current.size).toResponseBody()).build()
+            }.build()
+            val manager = DownloadManager(store, client)
+            manager.start(manager.entries.value.single(), "https://example.invalid/file")
+            val result = waitFor(manager, if (changed) DownloadStatus.FAILED else DownloadStatus.DONE)
+            assertEquals("bytes=0-${current.lastIndex}", range)
+            assertEquals(paused.positionSec, result.positionSec)
+            if (changed) {
+                assertEquals(paused.bytesDone, result.bytesDone)
+                assertArrayEquals(partial, store.partFor(paused).readBytes())
+                assertFalse(store.fileFor(paused).exists())
+            } else {
+                assertArrayEquals(current, store.fileFor(paused).readBytes())
+                assertFalse(store.partFor(paused).exists())
+            }
+        }
+    }
+
     @Test fun rejectsOffsetChangeDifferentVersionLengthAndLoginResponses() {
         for ((code, range, body) in listOf(Triple(206, "bytes 2-4/6", "def"), Triple(206,"bytes 3-5/6","de"),
             Triple(200,"","abcdef"), Triple(401,"","no"), Triple(302,"",""), Triple(206,"bytes 3-5/6","def"))) {

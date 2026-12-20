@@ -28,6 +28,21 @@ class SubtitleParserTest {
     }
 
     @Test
+    fun assKeywordsInTimedTextDoNotChangeTheFormat() {
+        for (header in listOf("1\n00:00:01,000 --> 00:00:02,000", "WEBVTT\n\n00:01.000 --> 00:02.000")) {
+            val line = "Dialogue: [Events] 这一行是台词"
+            val cues = SubtitleParser.parse("$header\n$line".toByteArray())
+            assertEquals(line, cues.single().text)
+        }
+    }
+
+    @Test
+    fun arrowInAssDialogueIsNotATimeline() {
+        val ass = "\uFEFF[Events]\nDialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,左 --> 右"
+        assertEquals("左 --> 右", SubtitleParser.parse(ass.toByteArray()).single().text)
+    }
+
+    @Test
     fun parsesAssDialogue() {
         val ass = """
             [Script Info]

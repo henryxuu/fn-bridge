@@ -13,7 +13,7 @@ FN Bridge 是独立的第三方客户端，与飞牛、PICO 及上游项目无�
 |:---:|:---:|
 | [![窗口播放与底部控制条](docs/images/window.png)](docs/images/window.png) | [![私人影厅播放栏](docs/images/cinema.png)](docs/images/cinema.png) |
 
-**开发分支 V1.0.2（32）**　跨设备续播与离线播放改进正在验证。下方发布说明和截图对应 V1.0.1。详见[开发进度](RELEASE_PLAN.md)与[验证记录](docs/TESTING.md)。
+**开发分支 V1.0.2（33）**　跨设备续播与离线播放改进正在验证。下方发布说明和截图对应 V1.0.1。详见[开发进度](RELEASE_PLAN.md)与[验证记录](docs/TESTING.md)。
 
 ## 第一次使用
 

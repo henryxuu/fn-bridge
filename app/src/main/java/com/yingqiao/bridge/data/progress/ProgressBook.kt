@@ -26,14 +26,18 @@ internal data class Bookmark(
     val base: Int? = null,
     val pending: Boolean = false,
     val completed: Boolean = false,
-    // The NAS accepted a write. A subsequent read must still confirm it, even after restart.
+    // Journal the attempted position before POST. Older journals only stored acknowledged writes.
     val awaitingReadback: Int? = null,
+    val writeUncertain: Boolean = false,
+    // A previously seen conflict remains unresolved even if one side returns to the baseline.
+    val needsChoice: Boolean = false,
 ) {
     val local get() = if (completed) 0 else seconds
 
     fun decide(remote: Int?): Merge = when {
         remote == null -> Merge.KEEP
         local == remote -> Merge.AGREE
+        pending && needsChoice -> Merge.ASK
         !pending || local == base -> Merge.PULL
         base == null -> Merge.KEEP
         base == remote -> Merge.PUSH
@@ -61,7 +65,8 @@ internal class ProgressBook(private val directory: File) {
                 val mark = Bookmark(key, data.getInt("position"), data.getInt("duration"),
                     if (data.isNull("base")) null else data.getInt("base"),
                     data.getBoolean("pending"), data.getBoolean("completed"),
-                    data.optInt("awaitingReadback", -1).takeIf { it >= 0 })
+                    data.optInt("awaitingReadback", -1).takeIf { it >= 0 },
+                    data.optBoolean("writeUncertain"), data.optBoolean("needsChoice"))
                 if (mark.seconds >= 0 && mark.duration >= 0 && (mark.base ?: 0) >= 0) entries[key.id] = mark
             }
         }
@@ -80,7 +85,8 @@ internal class ProgressBook(private val directory: File) {
         tmp.writeText(JSONObject().put("item", key.item).put("file", key.file)
             .put("position", mark.seconds).put("duration", mark.duration).put("base", mark.base)
             .put("pending", mark.pending).put("completed", mark.completed)
-            .put("awaitingReadback", mark.awaitingReadback).toString())
+            .put("awaitingReadback", mark.awaitingReadback).put("writeUncertain", mark.writeUncertain)
+            .put("needsChoice", mark.needsChoice).toString())
         if (!tmp.renameTo(File(directory, key.id + ".json"))) throw java.io.IOException("无法保存观看进度")
         entries[key.id] = mark
         publish()
