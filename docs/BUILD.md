@@ -1,6 +1,6 @@
 # 构建与安装 FN Bridge
 
-当前分支为 V1.0.2（开发构建 34），基于 V1.0.1（构建 30）。保留演示片、原生 3D、VR 和 FFmpeg 音频解码。已移除深度模型、推理运行库与 GPU 超分。
+源码标签 V1.0.2 对应构建 34，基于 V1.0.1（构建 30）。保留演示片、原生 3D、VR 和 FFmpeg 音频解码。已移除深度模型、推理运行库与 GPU 超分。
 
 ## 环境
 
@@ -25,15 +25,15 @@
 
 `check` 使用 `unzip` 检查应用包。若仍含已移除的模型、推理库或超分着色器，或缺少 FFmpeg、演示片、字幕和 GPL 文本中的任意一项，检查会失败。大小按字节输出。
 
-## 从公开标签构建 V1.0.1
+## 从公开标签构建 V1.0.2
 
 ```sh
-git clone --branch V1.0.1 --depth 1 https://github.com/henryxuu/fn-bridge.git
+git clone --branch V1.0.2 --depth 1 https://github.com/henryxuu/fn-bridge.git
 cd fn-bridge
 ./fnbridge check
 ```
 
-下载 ZIP 时先解压并进入工程根目录。若解压后缺少脚本执行权限，在 macOS 或 Linux 执行 `chmod +x gradlew fnbridge`。V1.0.1 标签包含演示片、字幕和许可文本，无须安装 Python 或 Git LFS。使用 Windows 时可运行 `gradlew.bat :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease`。请保留完整目录。可在工程根目录用 `shasum -a 256 -c docs/assets.sha256` 核对关键资源。
+下载 ZIP 时先解压并进入工程根目录。若解压后缺少脚本执行权限，在 macOS 或 Linux 执行 `chmod +x gradlew fnbridge`。V1.0.2 标签包含演示片、字幕和许可文本，无须安装 Python 或 Git LFS。使用 Windows 时可运行 `gradlew.bat :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease`。请保留完整目录。可在工程根目录用 `shasum -a 256 -c docs/assets.sha256` 核对关键资源。
 
 ## 构建产物
 

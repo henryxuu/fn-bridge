@@ -2,7 +2,7 @@
   <img src="app/src/main/res/mipmap-xxxhdpi/ic_spatial_launcher.png" alt="FN Bridge 卷幕标志" width="92">
   <h1>FN Bridge · PICO Space Pro 飞牛影院</h1>
   <p><strong>你坐哪儿，哪儿就是影院。</strong></p>
-  <p><a href="https://github.com/henryxuu/fn-bridge/tree/V1.0.1">V1.0.1 源码</a>　·　<a href="docs/BUILD.md">构建与安装</a>　·　<a href="docs/TESTING.md">版本验证</a>　·　<a href="RELEASE_PLAN.md">V1.XX 计划</a></p>
+  <p><a href="https://github.com/henryxuu/fn-bridge/tree/V1.0.2">V1.0.2 源码</a>　·　<a href="docs/BUILD.md">构建与安装</a>　·　<a href="docs/TESTING.md">版本验证</a>　·　<a href="RELEASE_PLAN.md">V1.XX 计划</a></p>
 </div>
 
 在 PICO Space Pro 上打开家里的飞牛影视片库。先用窗口挑片，再把正在播放的电影送进私人影厅。出门前下载到头显，没网也能接着看。
@@ -13,11 +13,11 @@ FN Bridge 是独立的第三方客户端，与飞牛、PICO 及上游项目无�
 |:---:|:---:|
 | [![窗口播放与底部控制条](docs/images/window.png)](docs/images/window.png) | [![私人影厅播放栏](docs/images/cinema.png)](docs/images/cinema.png) |
 
-**开发分支 V1.0.2（34）**　跨设备续播与离线播放改进正在验证。下方发布说明和截图对应 V1.0.1。详见[开发进度](RELEASE_PLAN.md)与[验证记录](docs/TESTING.md)。
+**V1.0.2（构建 34）**　头显里有缓存时，可以直接播放本地文件，联网后与飞牛同步观看进度。下载前也能看到当前片源的兼容性提示。详见[本版变化](CHANGELOG.md)和[验证记录](docs/TESTING.md)。
 
 ## 第一次使用
 
-下载 [V1.0.1 源码压缩包](https://github.com/henryxuu/fn-bridge/archive/refs/tags/V1.0.1.zip) 或克隆仓库，按[构建指南](docs/BUILD.md)生成 APK 后安装到头显。源码压缩包不能直接安装。已有 V1.0 的用户请使用相同包名和签名覆盖升级。详见[本版变化](CHANGELOG.md)。
+下载 [V1.0.2 源码压缩包](https://github.com/henryxuu/fn-bridge/archive/refs/tags/V1.0.2.zip) 或克隆仓库，按[构建指南](docs/BUILD.md)生成 APK 后安装到头显。源码压缩包不能直接安装。升级时请保留原应用，使用相同包名和签名覆盖安装。
 
 **没有 NAS 也可以体验。** 在登录页点击「本机演示」播放《光环之外》。拖到 01:01，可看到第 05 / 12 段字幕。在「音轨与字幕」里试试立体声和单声道，再点「沉浸观影」。退出演示会清除本次演示进度，不会写入个人片库。
 
@@ -38,15 +38,17 @@ FN Bridge 是独立的第三方客户端，与飞牛、PICO 及上游项目无�
 
 ## 观影与片库
 
-| 场景 | V1.0.1 支持 |
+| 场景 | V1.0.2 支持 |
 |---|---|
 | 找片和续看 | 最近播放、最近添加、媒体库分类、搜索、剧集选集和续播 |
-| 出门看电影 | 电影与选集缓存、断点续传、离线媒体库和本机续播 |
-| 调整声音和字幕 | 切换音轨，调整字幕大小、位置和延时，支持文本字幕和内嵌 PGS |
+| 出门看电影 | 电影与选集缓存、断点续传、离线续播、缺失字幕补下 |
+| 调整声音和字幕 | 查看音轨与声道信息，切换音轨，调整字幕大小、位置和延时，支持文本字幕和内嵌 PGS |
 | 观看不同片源 | 2D、左右或上下 3D、MV-HEVC、VR180 和 VR360，支持部分片源的服务端转码 |
 | 观影光效 | 窗口氛围光和影院映光。V1.0.1 已移除 GPU 超分，保留原生 3D 播放 |
 
-缓存前会按所选文件提示已知的兼容风险。若离线播放失败，可根据提示检查文件或切换可用的备用音轨。部分在线影片依赖服务端转码，下载原片后能否离线播放取决于头显的解码能力。详见[验证范围与限制](docs/TESTING.md)。
+**换设备继续看。** 在同一台飞牛上用同一账号打开同一份文件。头显离线时先记下进度，应用重新连上飞牛后自动核对。如果两边都看过且停在不同位置，下次在头显续播时可以选一个位置。取消会保留两边的记录。
+
+**出发前检查缓存。** 确认头显无法离线播放的文件会显示原因并阻止下载。如果只提示风险，仍可确认下载。已有缓存无法播放时，可根据提示尝试备用音轨。联网并核实文件后，若出现「在线播放」，可从原位置尝试接续，缓存会保留。详见[验证范围与限制](docs/TESTING.md)。
 
 ## 反馈与许可
 
