@@ -1,12 +1,10 @@
 package com.yingqiao.bridge.platform
 
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.net.ConnectivityManager
 import android.net.Network
-import kotlinx.coroutines.channels.awaitClose
-import kotlinx.coroutines.flow.callbackFlow
-import kotlinx.coroutines.flow.distinctUntilChanged
-import android.content.pm.ApplicationInfo
+import android.net.NetworkCapabilities
 import com.yingqiao.bridge.data.local.ConfigStore
 import com.yingqiao.bridge.data.local.PosterDiskCache
 import com.yingqiao.bridge.data.remote.FntvHttp
@@ -16,6 +14,16 @@ import com.yingqiao.bridge.data.repository.MediaRepositoryImpl
 import com.yingqiao.bridge.data.repository.PosterLoader
 import com.yingqiao.bridge.domain.model.AccountConfig
 import com.yingqiao.bridge.ui.player.PlayerController
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.transformLatest
 
 /**
  * Process-wide service graph. Spatial container compositions are separate
@@ -114,18 +122,20 @@ object AppGraph {
 
     internal fun canConnect(): Boolean = appContext.checkSelfPermission(android.Manifest.permission.INTERNET) ==
         android.content.pm.PackageManager.PERMISSION_GRANTED &&
-        appContext.getSystemService(android.net.ConnectivityManager::class.java)?.activeNetwork != null
+        appContext.getSystemService(ConnectivityManager::class.java)?.activeNetwork != null
 
-    internal val connectivity = callbackFlow {
+    internal val connectivity = callbackFlow<Unit> {
         val manager = appContext.getSystemService(ConnectivityManager::class.java)
         val callback = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) { trySend(canConnect()) }
-            override fun onLost(network: Network) { trySend(canConnect()) }
+            override fun onAvailable(network: Network) { trySend(Unit) }
+            override fun onLost(network: Network) { trySend(Unit) }
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) { trySend(Unit) }
+            override fun onBlockedStatusChanged(network: Network, blocked: Boolean) { trySend(Unit) }
         }
         val registered = manager != null && runCatching { manager.registerDefaultNetworkCallback(callback) }.isSuccess
-        trySend(canConnect())
+        trySend(Unit)
         awaitClose { if (registered) runCatching { manager?.unregisterNetworkCallback(callback) } }
-    }.distinctUntilChanged()
+    }.connectionStates(::canConnect).flowOn(Dispatchers.IO)
 
     internal val posters: PosterLoader?
         get() = when {
@@ -135,3 +145,16 @@ object AppGraph {
 
     fun currentAccount(): AccountConfig? = if (initialized) authRepository.currentAccount() else null
 }
+
+// On the headset activeNetwork can lag both availability and loss callbacks.
+// Treat even a late callback for a previous network as a hint to read the current
+// default. A new hint cancels the previous burst; stable connections need no polling.
+@OptIn(ExperimentalCoroutinesApi::class)
+internal fun Flow<Unit>.connectionStates(canConnect: () -> Boolean): Flow<Boolean> =
+    conflate().transformLatest {
+        emit(canConnect())
+        for (waitMs in longArrayOf(100, 400, 1_500)) {
+            delay(waitMs)
+            emit(canConnect())
+        }
+    }.distinctUntilChanged()

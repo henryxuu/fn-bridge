@@ -16,6 +16,7 @@ import com.yingqiao.bridge.data.remote.StreamRoute
 import com.yingqiao.bridge.data.remote.WindowedSource
 import com.yingqiao.bridge.data.repository.MediaRepository
 import com.yingqiao.bridge.data.repository.PlaybackPlan
+import com.yingqiao.bridge.data.repository.UpdatedHistoryFile
 import com.yingqiao.bridge.data.repository.LocalDemo
 import com.yingqiao.bridge.data.download.OfflineMedia
 import com.yingqiao.bridge.data.progress.ResumeConflict
@@ -400,6 +401,7 @@ class PlayerController internal constructor(
         demo: LocalDemo? = null,
         sourceMediaGuid: String = "",
         bypassCache: Boolean = false,
+        fromHistoryCard: Boolean = false,
     ) {
         // Preserve the source when the player reopens the same clip to change format.
         val sample = demo ?: _state.value.plan?.takeIf { it.itemGuid == itemGuid }?.demo
@@ -496,7 +498,7 @@ class PlayerController internal constructor(
                 }
                 val recentPositions = if (requestedSec == null && sample == null &&
                     !actualItem.startsWith(OfflineMedia.PREFIX)) reports.recentPositions(itemGuid) else emptyMap()
-                val plan = withContext(Dispatchers.IO) {
+                val resolution = withContext(Dispatchers.IO) {
                     check(retry == null || retry.active()) { "无法确认原片，请返回后重试" }
                     if (sample != null || itemGuid == LocalDemo.ID) {
                         check(sample != null && itemGuid == LocalDemo.ID)
@@ -517,9 +519,20 @@ class PlayerController internal constructor(
                         forceCompatibleTranscode = forceCompatibleTranscode,
                         startTimestampSec = requestedSec ?: MediaRepository.RESUME_FROM_HISTORY,
                         recentPositions = recentPositions,
+                        fromHistoryCard = fromHistoryCard && resume == null && !replacing && retry == null,
                     )
                 }
                 if (currentGeneration != generation) return@launch
+                val plan = when (resolution) {
+                    is PlaybackPlan -> resolution
+                    is UpdatedHistoryFile -> {
+                        check(playbackOwner == AppGraph.posters?.namespace) { "登录已变化，请重新打开影片" }
+                        // Re-enter exactly once as a strict file request, before opening
+                        // an online stream. The corrected file may have a local copy or pending seek.
+                        play(itemGuid, sourceMediaGuid = resolution.mediaGuid)
+                        return@launch
+                    }
+                }
                 if (retry != null && (!retry.active() || !retry.target.matches(plan))) {
                     plan.playLink?.let { link ->
                         scope.launch(Dispatchers.IO) {

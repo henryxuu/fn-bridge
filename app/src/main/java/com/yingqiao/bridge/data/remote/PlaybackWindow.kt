@@ -6,6 +6,7 @@ import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.Closeable
+import java.io.DataInputStream
 import java.io.EOFException
 import java.io.File
 import java.io.IOException
@@ -107,6 +108,13 @@ internal class PlaybackWindow(
     private var closed = false
     private var failed: IOException? = null
     private var line = "准备预读"
+    // Only the writer changes these. A seek invalidates the readable window but its
+    // last bytes remain on disk until the writer commits bytes at the new position.
+    private data class Route(val url: String, val client: OkHttpClient?, val network: Long)
+    private var lastRoute: Route? = null
+    private var retry = false
+    private var tailEnd = 0L
+    private var tailLength = 0
     private var validator: String? = null
     private val http = client.newBuilder().followRedirects(false).followSslRedirects(false)
         .connectTimeout(5, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS).build()
@@ -182,10 +190,13 @@ internal class PlaybackWindow(
         }
     }
 
-    private fun append(f: Fetch, data: ByteArray, count: Int, network: Boolean = false) {
+    private fun append(f: Fetch, data: ByteArray, count: Int, tag: String, source: Route? = null) {
         synchronized(lock) {
             if (closed || generation != f.epoch) throw InterruptedIOException()
-            if (network) meter.sample(count, System.nanoTime())
+            if (source != null) {
+                if (source.network != traffic.state.value.epoch) throw InterruptedIOException()
+                meter.sample(count, System.nanoTime())
+            }
             val slot = end % capacity
             val first = minOf(count.toLong(), capacity-slot).toInt()
             try {
@@ -198,8 +209,34 @@ internal class PlaybackWindow(
             } catch (_: IOException) { throw BypassWindow() }
             end += count
             start = maxOf(start, end-capacity)
+            validator = tag
+            lastRoute = source
+            retry = false
+            tailEnd = end
+            tailLength = minOf(64 * 1024L, end - start).toInt()
             lock.notifyAll()
         }
+    }
+
+    // A timestamp can be shared by two revisions. Only a strong entity tag is
+    // sufficient to skip the byte check when moving between sources.
+    private fun needsComparison(): Boolean {
+        val tag = validator ?: return false
+        return tag.length < 2 || tag.first() != '"' || tag.last() != '"'
+    }
+
+    private fun tail(f: Fetch): ByteArray = synchronized(lock) {
+        if (closed || generation != f.epoch) throw InterruptedIOException()
+        val slot = (tailEnd - tailLength) % capacity
+        val first = minOf(tailLength.toLong(), capacity - slot).toInt()
+        val bytes = ByteArray(tailLength)
+        disk.seek(slot)
+        disk.readFully(bytes, 0, first)
+        if (first < tailLength) {
+            disk.seek(0)
+            disk.readFully(bytes, first, tailLength - first)
+        }
+        bytes
     }
 
     private fun pump() {
@@ -254,18 +291,26 @@ internal class PlaybackWindow(
         val src = try { RandomAccessFile(copy.file, "r") } catch (_: IOException) { return false }
         src.use {
             if (it.length() < copy.size) return false
+            // A refreshed download can replace the file at the very same path.
+            // Each open gets a new handle, so the previous path cannot prove continuity.
+            if (needsComparison()) {
+                if (copy.size < tailEnd) return false
+                val expected = tail(f)
+                it.seek(tailEnd - expected.size)
+                it.readFully(buf, 0, expected.size)
+                if (expected.indices.any { i -> buf[i] != expected[i] }) return false
+            }
             it.seek(f.offset)
             synchronized(lock) {
                 if (closed || generation != f.epoch) throw InterruptedIOException()
                 meter.clear()
                 line = "本机下载"
-                validator = copy.validator
             }
             var left = minOf(f.count, copy.size-f.offset)
             while (left > 0) {
                 val n = it.read(buf, 0, minOf(left, buf.size.toLong()).toInt())
                 if (n <= 0) throw EOFException()
-                append(f, buf, n)
+                append(f, buf, n, copy.validator)
                 left -= n
             }
         }
@@ -287,23 +332,40 @@ internal class PlaybackWindow(
             }
         }
         val source = route()
+        val current = Route(source.url, source.localClient, epoch)
+        val overlap = if ((retry || current != lastRoute) && needsComparison()) tail(f) else null
+        if (overlap != null && tailEnd != f.offset) {
+            // Seek and handover coincided. Probe the old bytes first, without publishing
+            // them into the seek destination or fetching the entire gap.
+            fetchRange(f, buf, source, current, overlap, probe = true)
+            fetchRange(f, buf, source, current, null)
+        } else {
+            fetchRange(f, buf, source, current, overlap)
+        }
+    }
+
+    private fun fetchRange(
+        f: Fetch, buf: ByteArray, source: Segment, current: Route, overlap: ByteArray?, probe: Boolean = false,
+    ) {
+        val begin = if (overlap == null) f.offset else tailEnd - overlap.size
+        val limit = if (probe) tailEnd else f.offset + f.count
         val request = Request.Builder().url(source.url).apply {
             source.headers.forEach { (k, v) -> header(k, v) }
             header("Accept-Encoding", "identity")
-            header("Range", "bytes=${f.offset}-${f.offset + f.count - 1}")
+            header("Range", "bytes=$begin-${limit - 1}")
             validator?.takeIf { it.isNotBlank() }?.let { header("If-Range", it) }
         }.build()
         val call = source.newCall(http, request)
         synchronized(lock) {
             if (closed || generation != f.epoch) throw InterruptedIOException()
-            if (!traffic.begin(call, epoch, playback = true)) return
+            if (!traffic.begin(call, current.network, playback = true)) return
             active = call
             line = source.label
-            meter.begin(source.label, epoch, System.nanoTime())
+            meter.begin(source.label, current.network, System.nanoTime())
         }
         try {
             call.execute().use { res ->
-                if (res.code == 200 && !validator.isNullOrBlank()) throw BadMedia()
+                if (res.code == 200 && validator != null) throw BadMedia()
                 if (res.code != 206) {
                     if (source.onFailure != null) throw IOException("直连暂不可用")
                     if (res.code == 200 && f.offset == 0L) throw BypassWindow()
@@ -315,26 +377,34 @@ internal class PlaybackWindow(
                 val range = Regex("""bytes (\d+)-(\d+)/(\d+)""").matchEntire(res.header("Content-Range").orEmpty())
                     ?.groupValues ?: throw BadMedia()
                 val last = range[2].toLongOrNull() ?: throw BadMedia()
-                if (range[1].toLongOrNull() != f.offset || range[3].toLongOrNull() != total ||
-                    last !in f.offset until (f.offset+f.count) || mime.startsWith("text/") ||
+                val minimum = if (probe) limit - 1 else f.offset
+                if (range[1].toLongOrNull() != begin || range[3].toLongOrNull() != total ||
+                    last !in minimum until limit || mime.startsWith("text/") ||
                     "json" in mime || "mpegurl" in mime) throw BadMedia()
-                var left = last + 1 - f.offset
+                var left = last + 1 - begin
                 if (body.contentLength() >= 0 && body.contentLength() != left) throw BadMedia()
-                val tag = res.header("ETag")?.takeUnless { it.startsWith("W/") } ?: res.header("Last-Modified").orEmpty()
+                val tag = res.header("ETag")?.takeUnless { it.startsWith("W/", ignoreCase = true) }
+                    ?: res.header("Last-Modified").orEmpty()
                 synchronized(lock) {
                     if (closed || generation != f.epoch) throw InterruptedIOException()
                     if (validator != null && validator != tag) throw BadMedia()
-                    validator = tag
                 }
                 val input = body.byteStream()
+                if (overlap != null) {
+                    DataInputStream(input).readFully(buf, 0, overlap.size)
+                    if (overlap.indices.any { buf[it] != overlap[it] }) throw BadMedia()
+                    left -= overlap.size
+                }
                 while (left > 0) {
                     val read = input.read(buf, 0, minOf(left,buf.size.toLong()).toInt())
                     if (read <= 0) throw EOFException()
-                    append(f, buf, read, network = true)
+                    append(f, buf, read, tag, current)
                     left -= read
                 }
             }
         } catch (e: IOException) {
+            // A truncated transfer can be retried at the same URL on a new connection.
+            if (!call.isCanceled()) retry = true
             if (source.onFailure == null || e is BypassWindow || e is BadMedia || call.isCanceled()) throw e
             source.onFailure.invoke()
             throw IOException("重新选择播放线路")

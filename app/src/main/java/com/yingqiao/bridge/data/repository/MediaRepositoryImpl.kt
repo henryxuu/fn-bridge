@@ -3,6 +3,8 @@ package com.yingqiao.bridge.data.repository
 import android.util.Log
 import com.yingqiao.bridge.data.download.OfflineCompatibility
 import com.yingqiao.bridge.data.download.cacheable
+import com.yingqiao.bridge.data.progress.ProgressKey
+import com.yingqiao.bridge.data.progress.RemotePoint
 import com.yingqiao.bridge.data.remote.FntvApi
 import com.yingqiao.bridge.data.remote.FntvHttp
 import com.yingqiao.bridge.domain.model.AudioTrack
@@ -29,6 +31,7 @@ import com.yingqiao.bridge.domain.usecase.playbackStartMs
 import com.yingqiao.bridge.platform.DeviceCodecCapabilities
 import com.yingqiao.bridge.ui.common.formatBitrate
 import com.yingqiao.bridge.ui.common.formatFileSize
+import org.json.JSONObject
 
 class MediaRepositoryImpl(
     private val authRepository: AuthRepositoryImpl,
@@ -149,20 +152,36 @@ class MediaRepositoryImpl(
         preferredQuality: PlaybackQualityOption?,
         sourceMediaGuid: String,
         recentPositions: Map<String, Int>,
-    ): PlaybackPlan {
+        fromHistoryCard: Boolean,
+    ): PlaybackResolution {
         authRepository.routes.prepareForMedia()
         val base = api()
         var api = authRepository.routes.preferred(base)
         val account = authRepository.currentAccount() ?: throw IllegalStateException("尚未登录")
-        val playInfo = api.getPlayInfo(itemGuid, sourceMediaGuid) ?: run {
-            if (api === base || base !== authRepository.currentApi()) throw IllegalStateException("无法获取播放信息")
+        val canRepairCard = fromHistoryCard && sourceIndex < 0 && sourceMediaGuid.isNotBlank() &&
+            startTimestampSec == MediaRepository.RESUME_FROM_HISTORY
+        var info = api.getPlayInfo(itemGuid, sourceMediaGuid)
+        if (info == null && api !== base && base === authRepository.currentApi()) {
             authRepository.routes.failed(api)
             api = base
-            base.getPlayInfo(itemGuid, sourceMediaGuid) ?: throw IllegalStateException("无法获取播放信息")
+            info = base.getPlayInfo(itemGuid, sourceMediaGuid)
         }
-        val streamList = api.getStreamList(playInfo.guid.ifBlank { itemGuid })
+        check(info != null || canRepairCard) { "无法获取播放信息" }
+        val listItem = info?.guid.orEmpty().ifBlank { itemGuid }
+        check(!canRepairCard || listItem == itemGuid) { "观看记录已变更，请返回详情页重新选择" }
+        val streamList = api.getStreamList(listItem)
         val rawVideoTracks = streamList.fileVideos
         val catalogOptions = MediaSourceCatalog.buildSourceOptions(rawVideoTracks, streamList.files)
+        // A requested file may simply be echoed by play/info. Only ask for unscoped
+        // history if a home card is missing and the catalog offers one replacement.
+        if (canRepairCard && catalogOptions.size == 1 && catalogOptions.first().mediaGuid != sourceMediaGuid) {
+            val file = MediaSourceCatalog.confirmedHistoryFile(itemGuid, sourceMediaGuid, streamList, api.resumeInfo(itemGuid))
+            check(base === authRepository.currentApi() && account === authRepository.currentAccount()) {
+                "登录已变化，请重新打开影片"
+            }
+            if (file != sourceMediaGuid) return UpdatedHistoryFile(file)
+        }
+        val playInfo = checkNotNull(info) { "无法获取播放信息" }
         // History is only a last resort for an empty server response. It must not
         // reintroduce a removed file or an unrelated attachment from a nonempty list.
         check(catalogOptions.isNotEmpty() || (streamList.files.isEmpty() && streamList.videoStreams.isEmpty())) {
@@ -858,6 +877,20 @@ object MediaSourceCatalog {
                 .thenBy { options[it].bitrate }
                 .thenByDescending { it },
         ) ?: 0
+    }
+
+    /** Repair only a removed history hint. Never guess by title, position, or a preferred version. */
+    internal fun confirmedHistoryFile(
+        itemGuid: String,
+        cardFile: String,
+        listing: FntvApi.StreamList,
+        history: JSONObject?,
+    ): String {
+        if (history == null || cardFile.isBlank() || !listing.singleFile) return cardFile
+        val only = buildSourceOptions(listing.fileVideos, listing.files).singleOrNull() ?: return cardFile
+        if (only.mediaGuid == cardFile || !only.canPlay || only.playError.isNotBlank()) return cardFile
+        val key = ProgressKey("", itemGuid, only.mediaGuid)
+        return if (RemotePoint.parse(history, key) != null) only.mediaGuid else cardFile
     }
 
     /** A file ID remains stable if the server reorders versions between detail and playback. */

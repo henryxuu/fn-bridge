@@ -51,7 +51,8 @@ interface MediaRepository {
         preferredQuality: PlaybackQualityOption? = null,
         sourceMediaGuid: String = "",
         recentPositions: Map<String, Int> = emptyMap(),
-    ): PlaybackPlan
+        fromHistoryCard: Boolean = false,
+    ): PlaybackResolution
 
     suspend fun recordProgress(
         owner: String?,
@@ -77,6 +78,11 @@ interface MediaRepository {
     fun imageUrl(path: String): String
     fun imageHeaders(path: String): Map<String, String>
 }
+
+sealed interface PlaybackResolution
+
+/** A stale home card was resolved before opening a stream. Recheck the cache under this file ID. */
+internal data class UpdatedHistoryFile(val mediaGuid: String) : PlaybackResolution
 
 data class PlaybackPlan(
     val itemGuid: String,
@@ -109,7 +115,7 @@ data class PlaybackPlan(
     val selectedQualityId: String = PlaybackQualityOption.ORIGINAL_ID,
     val originalFile: com.yingqiao.bridge.domain.model.StreamFileInfo? = null,
     val demo: LocalDemo? = null,
-) {
+) : PlaybackResolution {
     val isOffline: Boolean get() = demo != null || target.url.startsWith("file:")
 
     /** A missing or ambiguous local episode must never cause an implicit skip. */

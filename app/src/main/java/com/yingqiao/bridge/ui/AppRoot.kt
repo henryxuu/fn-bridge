@@ -118,8 +118,10 @@ internal fun AppRoot(
         onRestored()
     }
 
-    // A network transition must not replace a running player.
-    val connected by AppGraph.connectivity.collectAsState(initial = remember { AppGraph.canConnect() })
+    // Re-read the default network on resume even if no callback survived headset sleep.
+    val connected by key(foregroundEpoch) {
+        AppGraph.connectivity.collectAsState(initial = remember { AppGraph.canConnect() })
+    }
     val lifecycle by lifecycleOwner.lifecycle.currentStateFlow.collectAsState()
     val browsing = lifecycle.isAtLeast(Lifecycle.State.RESUMED) && account != null && demo == null &&
         !restoring && !playerRequested && !connecting && !offlineBusy &&
@@ -268,6 +270,7 @@ internal fun AppRoot(
         sourceIndex: Int = -1,
         sourceMediaGuid: String = "",
         previewOffline: Boolean = false,
+        fromHistoryCard: Boolean = false,
     ) {
         if (itemGuid.isBlank()) return
         stageError = ""
@@ -276,6 +279,7 @@ internal fun AppRoot(
             itemGuid = itemGuid,
             sourceIndex = sourceIndex,
             sourceMediaGuid = sourceMediaGuid,
+            fromHistoryCard = fromHistoryCard,
             startPositionSec = startPositionSec,
             autoSubtitleQuery = autoSubtitleQuery,
             previewOffline = previewOffline,
@@ -459,7 +463,8 @@ internal fun AppRoot(
                             push = ::push,
                             pop = ::pop,
                             openPlayer = { guid, start, index, mediaGuid ->
-                                openPlayer(guid, startPositionSec = start, sourceIndex = index, sourceMediaGuid = mediaGuid)
+                                openPlayer(guid, startPositionSec = start, sourceIndex = index, sourceMediaGuid = mediaGuid,
+                                    fromHistoryCard = current == AppScreen.Home && index < 0)
                             },
                             onLogout = { AppGraph.downloadManager.pauseAll(); model.player.stop() },
                             onDemo = { onDemoChange(LocalDemo(fromLibrary = true)) },

@@ -129,15 +129,19 @@ class PlayerPlaybackRegressionTest {
         assertEquals(before, position)
     }
 
-    private fun openCachedMovie(): CachedPlaybackFixture {
+    private fun openCachedMovie(staleCard: Boolean = false): CachedPlaybackFixture {
         val local = CachedPlaybackFixture(context, files.root) { state.plan?.itemGuid }
         cached = local
         val config = ConfigStore(prefs).apply { setPlayerVolume(0f) }
         main {
             controller = PlayerController(context, media, config, proxy, local.progress, local::plan, local::subtitle)
             controller.attachWindow()
-            // A stale detail-page position must not override the matching remote mark.
-            controller.play("film", sourceMediaGuid = "cut", startPositionSec = 20)
+            if (staleCard) {
+                controller.play("film", sourceMediaGuid = "removed", fromHistoryCard = true)
+            } else {
+                // A stale detail-page position must not override the matching remote mark.
+                controller.play("film", sourceMediaGuid = "cut", startPositionSec = 20)
+            }
         }
         await("cached playback from the remote position") {
             state.plan?.itemGuid == local.offlineId && state.playing && position in 60_000L..66_000L &&
@@ -152,6 +156,13 @@ class PlayerPlaybackRegressionTest {
         assertEquals(91, mark.local)
         assertEquals(60, mark.base)
         return local
+    }
+
+    @Test fun repairedHistoryCardRechecksTheMatchingCacheBeforeOpeningAStream() {
+        val local = openCachedMovie(staleCard = true)
+        assertEquals(local.offlineId, state.plan?.itemGuid)
+        assertEquals("cut", checkNotNull(local.saved()).key.file)
+        assertTrue(media.reports.isEmpty())
     }
 
     @Test fun reconnectAfterPausedSeekKeepsLocalPictureTrackAndSubtitle() {

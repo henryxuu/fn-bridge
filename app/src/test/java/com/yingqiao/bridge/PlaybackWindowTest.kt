@@ -21,9 +21,14 @@ class PlaybackWindowTest {
     private val bytes = ByteArray(123457) { ((it * 53 + it / 103) % 239).toByte() }
     private val requests = CopyOnWriteArrayList<Pair<Int,Int>>()
     private val relay = Segment("https://relay.example/play", emptyMap(), "relay")
-    private fun response(req: Request, code: Int, payload: ByteArray, range: String, tag: String): Response =
+    private val lan = Segment("https://lan.example/play", emptyMap(), "lan")
+    private fun response(req: Request, code: Int, payload: ByteArray, range: String, tag: String?): Response =
         Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(code).message("test")
-            .header("Content-Range", range).header("ETag",tag).body(payload.toResponseBody()).build()
+            .header("Content-Range", range).apply { if (tag != null) header("ETag", tag) }
+            .body(payload.toResponseBody()).build()
+
+    private fun untagged(req: Request, first: Int, last: Int, data: ByteArray = bytes) =
+        response(req, 206, data.copyOfRange(first, last + 1), "bytes $first-$last/${data.size}", null)
 
     private fun wrap(prefix: () -> SavedPrefix? = { null }, route: () -> Segment = { relay },
                      space: () -> Long = { 4_000_000_000L }, ahead: Long = 8192, chunk: Long = 2048,
@@ -169,6 +174,132 @@ class PlaybackWindowTest {
                 assertThrows(IOException::class.java) { w.readAt(2048,ByteArray(1),0,1) }
                 assertEquals(2, requests.size)
             }
+        }
+    }
+
+    @Test(timeout=5000) fun untaggedHandoverChecksEntireShortPrefixBeforePublishing() {
+        val changed = bytes.copyOf().apply { this[0] = 1 }
+        val first = 32 * 1024
+        wrap(route = { if (requests.isEmpty()) lan else relay }, ahead = first.toLong(), chunk = first.toLong()) { req, a, b ->
+            untagged(req, a, b, if (req.url.host == "lan.example") bytes else changed)
+        }.use { w ->
+            verify(w, 0, first)
+            val failure = assertThrows(IOException::class.java) { w.readAt(first.toLong(), ByteArray(1), 0, 1) }
+            assertFalse(failure is BypassWindow)
+            assertEquals(listOf(0 to first - 1, 0 to first * 2 - 1), requests.toList())
+        }
+    }
+
+    @Test(timeout=5000) fun identicalUntaggedHandoverChecksWrappedTailOnlyOnce() {
+        // 6144 ahead + 2048 behind. At the switch the valid tail spans both sides of the ring.
+        wrap(route = { if (requests.size < 5) lan else relay }, ahead = 6144) { req, a, b ->
+            untagged(req, a, b)
+        }.use { w -> verify(w, 0, 16000) }
+        assertEquals(listOf(0, 2048, 4096, 6144, 8192, 2048, 12288), requests.take(7).map { it.first })
+        assertEquals(12287, requests[5].second)
+    }
+
+    @Test(timeout=5000) fun networkChangeChecksSameUrlEvenWithWeakTagAndUnchangedDate() {
+        val gate = TransferGate()
+        val changed = bytes.copyOf().apply { this[2047]++ }
+        wrap(gate = gate, ahead = 2048) { req, a, b ->
+            untagged(req, a, b, if (requests.size == 1) bytes else changed).newBuilder()
+                .header("ETag", "W/\"weak\"").header("Last-Modified", "Fri, 01 Jan 2021 00:00:00 GMT").build()
+        }.use { w ->
+            verify(w, 0, 1)
+            gate.networkChanged(true)
+            verify(w, 1, 2047)
+            assertThrows(IOException::class.java) { w.readAt(2048, ByteArray(1), 0, 1) }
+            assertEquals(0 to 4095, requests[1])
+        }
+    }
+
+    @Test(timeout=5000) fun sameUrlNewBoundClientMustAlsoMatchThePreviousBytes() {
+        val bound = OkHttpClient.Builder().addInterceptor { chain ->
+            val req = chain.request()
+            val (a, b) = req.header("Range")!!.substringAfter('=').split('-').map { it.toInt() }
+            requests.add(a to b)
+            untagged(req, a, b, ByteArray(bytes.size))
+        }.build()
+        val other = Segment(relay.url, emptyMap(), relay.label, bound)
+        wrap(route = { if (requests.isEmpty()) relay else other }) { req, a, b ->
+            untagged(req, a, b)
+        }.use { w ->
+            verify(w, 0, 2048)
+            assertThrows(IOException::class.java) { w.readAt(2048, ByteArray(1), 0, 1) }
+            assertEquals(0 to 4095, requests[1])
+        }
+    }
+
+    @Test(timeout=5000) fun retryOnSameUrlChecksAtMost64KiBAndKeepsCorrectPosition() {
+        wrap(ahead = 96 * 1024, chunk = 24 * 1024) { req, a, b ->
+            if (requests.size == 4) throw IOException("connection lost")
+            untagged(req, a, b)
+        }.use { w -> verify(w, 0, 101000) }
+        assertEquals(8 * 1024 to 96 * 1024 - 1, requests[4])
+        assertEquals(96 * 1024, requests[5].first)
+    }
+
+    @Test(timeout=5000) fun untaggedSavedPrefixRejectsDifferentNetworkBytes() {
+        val prefix = temp.newFile().apply { writeBytes(bytes.copyOf(3000)) }
+        wrap(prefix = { SavedPrefix(prefix, 3000, "") }) { req, a, b ->
+            untagged(req, a, b, ByteArray(bytes.size))
+        }.use { w ->
+            verify(w, 0, 3000)
+            assertThrows(IOException::class.java) { w.readAt(3000, ByteArray(1), 0, 1) }
+            assertEquals(0, requests.single().first)
+            assertArrayEquals(bytes.copyOf(3000), prefix.readBytes())
+        }
+    }
+
+    @Test(timeout=5000) fun failedNetworkReadCannotSwitchToAnUnverifiedDownload() {
+        val wrong = temp.newFile().apply { writeBytes(ByteArray(bytes.size)) }
+        wrap(prefix = {
+            if (requests.size < 2) null else SavedPrefix(wrong, wrong.length(), "")
+        }) { req, a, b ->
+            if (requests.size == 2) throw IOException("connection lost")
+            untagged(req, a, b)
+        }.use { w -> verify(w, 0, 4096) }
+        assertEquals(listOf(0, 2048, 0), requests.take(3).map { it.first })
+    }
+
+    @Test(timeout=5000) fun untaggedDownloadReplacementCannotSupplyUnmatchedBytesEvenAtSamePath() {
+        for (samePath in listOf(false, true)) {
+            requests.clear()
+            val first = temp.newFile().apply { writeBytes(bytes.copyOf(2048)) }
+            val next = if (samePath) first else temp.newFile()
+            var opens = 0
+            wrap(prefix = {
+                if (++opens == 1) SavedPrefix(first, 2048, "") else {
+                    if (opens == 2) next.writeBytes(ByteArray(bytes.size))
+                    SavedPrefix(next, next.length(), "")
+                }
+            }) { req, a, b -> untagged(req, a, b) }.use { w -> verify(w, 0, 4096) }
+            assertEquals(0 to 4095, requests.first())
+        }
+    }
+
+    @Test(timeout=5000) fun seekWhileVerifyingRouteCannotPublishStaleFetchOrSkipVerification() {
+        val reached = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        wrap(route = { if (requests.isEmpty()) lan else relay }) { req, a, b ->
+            if (requests.size == 2) {
+                reached.countDown()
+                release.await(2, TimeUnit.SECONDS)
+            }
+            untagged(req, a, b)
+        }.use { w ->
+            verify(w, 0, 1)
+            assertTrue(reached.await(1, TimeUnit.SECONDS))
+            verify(w, 1, 1024)
+            val unblock = kotlin.concurrent.thread {
+                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(1)
+                while (w.info().ahead > 0 && System.nanoTime() < deadline) Thread.sleep(5)
+                release.countDown()
+            }
+            verify(w, 90000, 1500)
+            unblock.join()
+            assertEquals(listOf(0 to 2047, 0 to 4095, 0 to 2047, 90000 to 92047), requests.take(4))
         }
     }
 

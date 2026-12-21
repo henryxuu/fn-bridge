@@ -2,6 +2,7 @@ package com.yingqiao.bridge
 
 import com.yingqiao.bridge.data.repository.MediaSourceCatalog
 import com.yingqiao.bridge.data.repository.forPlaybackFile
+import com.yingqiao.bridge.data.repository.resumeSeconds
 import com.yingqiao.bridge.data.remote.FntvApi
 import com.yingqiao.bridge.data.remote.parseMediaItem
 import com.yingqiao.bridge.data.repository.resolveAudioTracksForVersion
@@ -135,6 +136,57 @@ class MediaSourceCatalogTest {
             MediaSourceCatalog.playbackSource(options, -1, "", false, "b").index)
         val removed = runCatching { MediaSourceCatalog.playbackSource(options, 0, "gone", false, "b") }
         assertTrue(removed.exceptionOrNull() is IllegalStateException)
+    }
+
+    @Test
+    fun staleCardCanUseOnlyTheConfirmedFileAndItsOwnResumePosition() {
+        val listing = FntvApi.StreamList(
+            videoStreams = listOf(VideoTrack("video", "current")),
+            files = listOf(StreamFileInfo("current", fileName = "film.mkv")),
+        )
+        val history = JSONObject("""{"guid":"item","media_guid":"current","ts":6960,"duration":7200}""")
+        val file = MediaSourceCatalog.confirmedHistoryFile("item", "removed", listing, history)
+        assertEquals("current", file)
+        val options = MediaSourceCatalog.buildSourceOptions(listing.fileVideos, listing.files)
+        val chosen = MediaSourceCatalog.playbackSource(options, -1, file, false, "current")
+        val current = PlayInfo("item", mediaGuid = "current", tsSec = 6960)
+        assertEquals(6960, current.forPlaybackFile(chosen.mediaGuid).resumeSeconds(mapOf("removed" to 61)))
+        // A deliberate detail-page selection still requires the exact ID, even for one file.
+        assertTrue(runCatching { MediaSourceCatalog.playbackSource(options, -1, "removed", false, "current") }.isFailure)
+    }
+
+    @Test
+    fun staleCardNeedsIndependentItemFileAndProgressEvidence() {
+        val listing = FntvApi.StreamList(files = listOf(StreamFileInfo("current", fileName = "film.mkv")))
+        for (json in listOf(
+            null,
+            """{"guid":"other","media_guid":"current","ts":60}""",
+            """{"guid":"item","item":{"guid":"other"},"media_guid":"current","ts":60}""",
+            """{"guid":"item","media_guid":"removed","ts":60}""",
+            """{"guid":"item","ts":60}""",
+            """{"guid":"item","media_guid":"current"}""",
+            """{"guid":"item","media_guid":"current","ts":100,"duration":90}""",
+        )) {
+            val history = json?.let { JSONObject(it) }
+            assertEquals("removed", MediaSourceCatalog.confirmedHistoryFile("item", "removed", listing, history))
+        }
+    }
+
+    @Test
+    fun staleCardDoesNotGuessBetweenVersionsOrUseBlockedFiles() {
+        val one = StreamFileInfo("current", fileName = "current.mkv")
+        val other = StreamFileInfo("other", fileName = "other.mkv")
+        val history = JSONObject("""{"guid":"item","media_guid":"current","ts":60}""")
+        for (listing in listOf(
+            FntvApi.StreamList(),
+            FntvApi.StreamList(files = listOf(one, other)),
+            FntvApi.StreamList(files = listOf(one, other.copy(guid = "removed"))),
+            FntvApi.StreamList(videoStreams = listOf(VideoTrack("video", "current")), files = listOf(other)),
+            FntvApi.StreamList(videoStreams = listOf(VideoTrack("video", "current")), files = listOf(one.copy(canPlay = false))),
+            FntvApi.StreamList(videoStreams = listOf(VideoTrack("video", "current")), files = listOf(one.copy(playError = "不可用"))),
+        )) {
+            assertEquals("removed", MediaSourceCatalog.confirmedHistoryFile("item", "removed", listing, history))
+        }
     }
 
     @Test

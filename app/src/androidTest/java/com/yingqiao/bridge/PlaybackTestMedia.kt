@@ -9,6 +9,8 @@ import com.yingqiao.bridge.data.repository.MediaRepository
 import com.yingqiao.bridge.data.repository.forPlaybackFile
 import com.yingqiao.bridge.data.repository.resumeSeconds
 import com.yingqiao.bridge.data.repository.PlaybackPlan
+import com.yingqiao.bridge.data.repository.PlaybackResolution
+import com.yingqiao.bridge.data.repository.UpdatedHistoryFile
 import com.yingqiao.bridge.data.repository.VideoFormatResolver
 import com.yingqiao.bridge.domain.model.Episode
 import com.yingqiao.bridge.domain.model.PlayInfo
@@ -66,7 +68,9 @@ internal class PlaybackTestMedia(private val context: Context, private val demo:
         subtitleGuid: String, audioGuid: String, autoSubtitle: Boolean,
         forceCompatibleTranscode: Boolean, startTimestampSec: Int, preferredQuality: PlaybackQualityOption?,
         sourceMediaGuid: String, recentPositions: Map<String, Int>,
-    ): PlaybackPlan {
+        fromHistoryCard: Boolean,
+    ): PlaybackResolution {
+        if (fromHistoryCard && itemGuid == "film" && sourceMediaGuid == "removed") return UpdatedHistoryFile("cut")
         val episode = episodes.single { it.guid == itemGuid }
         val seconds = reports.lastOrNull { it.first == itemGuid }?.second ?: episode.watchedTs
         val name = if (sourceIndex == 1) "film.SBS.mp4" else "film.mp4"
