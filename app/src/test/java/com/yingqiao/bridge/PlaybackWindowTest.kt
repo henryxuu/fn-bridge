@@ -44,6 +44,9 @@ class PlaybackWindowTest {
         return PlaybackWindow(temp.root, bytes.size.toLong(), 1800, client, route, prefix, space, ahead, chunk, gate)
     }
 
+    // 后台仍可能追加预读请求。先取快照，避免 take 在判断长度和复制列表之间读到不同版本。
+    private fun firstRequests(count: Int) = requests.toList().take(count)
+
     private fun verify(w: PlaybackWindow, p: Int, count: Int) {
         val result = ByteArray(count)
         var i = 0
@@ -158,7 +161,7 @@ class PlaybackWindowTest {
             if (first == 2048 && req.url.host != "relay.example") throw IOException("wrong route")
             null
         }.use { verify(it,0,23000) }
-        assertEquals(listOf(0,2048,2048),requests.take(3).map { it.first })
+        assertEquals(listOf(0,2048,2048),firstRequests(3).map { it.first })
         assertFalse(direct.get())
     }
 
@@ -195,7 +198,7 @@ class PlaybackWindowTest {
         wrap(route = { if (requests.size < 5) lan else relay }, ahead = 6144) { req, a, b ->
             untagged(req, a, b)
         }.use { w -> verify(w, 0, 16000) }
-        assertEquals(listOf(0, 2048, 4096, 6144, 8192, 2048, 12288), requests.take(7).map { it.first })
+        assertEquals(listOf(0, 2048, 4096, 6144, 8192, 2048, 12288), firstRequests(7).map { it.first })
         assertEquals(12287, requests[5].second)
     }
 
@@ -260,7 +263,7 @@ class PlaybackWindowTest {
             if (requests.size == 2) throw IOException("connection lost")
             untagged(req, a, b)
         }.use { w -> verify(w, 0, 4096) }
-        assertEquals(listOf(0, 2048, 0), requests.take(3).map { it.first })
+        assertEquals(listOf(0, 2048, 0), firstRequests(3).map { it.first })
     }
 
     @Test(timeout=5000) fun untaggedDownloadReplacementCannotSupplyUnmatchedBytesEvenAtSamePath() {
@@ -299,7 +302,7 @@ class PlaybackWindowTest {
             }
             verify(w, 90000, 1500)
             unblock.join()
-            assertEquals(listOf(0 to 2047, 0 to 4095, 0 to 2047, 90000 to 92047), requests.take(4))
+            assertEquals(listOf(0 to 2047, 0 to 4095, 0 to 2047, 90000 to 92047), firstRequests(4))
         }
     }
 
