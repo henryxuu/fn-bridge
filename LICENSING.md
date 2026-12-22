@@ -32,6 +32,4 @@ git clone --recurse-submodules --branch v1.6.1+1 https://github.com/jellyfin/jel
 
 若另行分发编译包，请核对各组件的适用条款，保留声明并提供与该构建匹配的应用及适用组件源码、子模块和构建资料，参阅 [GPLv3 第 6 条](https://www.gnu.org/licenses/gpl-3.0.html#section6)。请勿使用会变化的默认分支代替固定的版本标识。
 
-新增的[《光环之外·近轨》](app/src/main/assets/showcase/orbit.mkv)由[随附程序](tools/orbit/README.md)独立生成。画面、仪表字形、合成语音、环境声和八路音轨均来自这些程序，未采录个人声音，未使用外部影片或音乐。成片及制作代码随本项目一并提供，适用项目 GPLv3 许可。
-
 内置《光环之外》为项目方提供并确认可随本项目公开再分发的演示素材，包含片段、音轨、剧照及对应截图。项目未附带私人片库。飞牛、PICO 及其他标识归各自权利人所有。

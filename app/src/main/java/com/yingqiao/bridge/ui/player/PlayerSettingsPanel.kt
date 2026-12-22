@@ -45,7 +45,7 @@ import kotlinx.coroutines.delay
 
 @Composable
 internal fun SettingsSection(state: PlayerUiState, controller: PlayerController, close: () -> Unit) {
-    if (state.inSurroundCinema && (state.plan?.isOrbit == true || GuardedDtsNative.anyAvailable)) {
+    if (state.inSurroundCinema && GuardedDtsNative.anyAvailable) {
         PanelRow("虚拟环绕") {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FormatChip("自动", state.virtualSurroundAuto) { controller.setVirtualSurroundAuto(true) }
@@ -175,7 +175,7 @@ internal fun PlaybackDetails(state: PlayerUiState, controller: PlayerController)
         DetailLine("原片音轨", state.selectedSourceAudioLabel().ifBlank { unavailable })
         DetailLine("实际接收", receivedAudioLabel(audio.receivedCodec, audio.receivedChannels).ifBlank { unavailable })
         DetailLine("播放器输出", channelCountLabel(audio.outputChannels).ifBlank { unavailable })
-        if (state.plan?.isOrbit == true || GuardedDtsNative.anyAvailable) {
+        if (GuardedDtsNative.anyAvailable) {
             val status by SurroundPreview.status.collectAsStateWithLifecycle()
             DetailLine("虚拟环绕", state.surroundStatus(status))
         }

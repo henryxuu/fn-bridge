@@ -32,7 +32,6 @@ import com.yingqiao.bridge.domain.model.SubtitleSettings
 import com.yingqiao.bridge.domain.model.SubtitleTrack
 import com.yingqiao.bridge.domain.model.VideoFormat
 import com.yingqiao.bridge.domain.model.CinemaSettings
-import com.yingqiao.bridge.domain.model.CinemaRoom
 import com.yingqiao.bridge.domain.model.VrHudPosition
 import com.yingqiao.bridge.domain.model.VrProjectionType
 import com.yingqiao.bridge.domain.usecase.SubtitleParser
@@ -427,7 +426,7 @@ class PlayerController internal constructor(
     ) {
         // Preserve the source when the player reopens the same clip to change format.
         val sample = demo ?: _state.value.plan?.takeIf { it.itemGuid == itemGuid }?.demo
-        val demoRequest = sample != null || LocalDemo.owns(itemGuid)
+        val demoRequest = sample != null || itemGuid == LocalDemo.ID
         val previousPlan = _state.value.plan?.takeIf {
             it.itemGuid == itemGuid || (!it.isOffline && it.playInfo.guid == itemGuid)
         }
@@ -530,10 +529,9 @@ class PlayerController internal constructor(
                 val resolution = withContext(Dispatchers.IO) {
                     check(retry == null || retry.active()) { "无法确认原片，请返回后重试" }
                     if (demoRequest) {
-                        check(sample != null && LocalDemo.owns(itemGuid))
+                        check(sample != null && itemGuid == LocalDemo.ID)
                         check(sample.fromLibrary == (AppGraph.currentAccount() != null))
-                        if (itemGuid == LocalDemo.ORBIT_ID) sample.orbitPlan()
-                        else sample.plan(audioGuid, subtitleGuid, autoSubtitle)
+                        sample.plan(audioGuid, subtitleGuid, autoSubtitle)
                     } else if (actualItem.startsWith(OfflineMedia.PREFIX)) {
                         openingCache = true
                         failedCachePosition = requestedSec
@@ -592,11 +590,7 @@ class PlayerController internal constructor(
                 }
                 proxyUrl = if (needsLocalProxy) registeredUrl else null
                 prepared = false
-                val requestedMs = when {
-                    replacing -> previousMs
-                    plan.isOrbit -> 0L
-                    else -> (requestedSec ?: plan.startPositionSec) * 1000L
-                }
+                val requestedMs = if (replacing) previousMs else (requestedSec ?: plan.startPositionSec) * 1000L
                 startPositionMs = playbackStartMs(requestedMs, plan.durationSec, replacing || preserveTranscodeRecovery || plan.demo != null)
                 if (plan.isOffline && plan.demo == null) lastReportedSec = (startPositionMs / 1000).toInt()
                 val volume = if (inDemo) _state.value.volume else configStore.getPlayerVolume()
@@ -631,10 +625,7 @@ class PlayerController internal constructor(
                 _state.value = _state.value.copy(
                     phase = PlayerPhase.PREPARED,
                     plan = plan,
-                    cinemaMode = ((!replacing && plan.isOrbit) || _state.value.cinemaMode) && !resolvedFormat.isImmersive,
-                    cinema = if (!replacing && plan.isOrbit)
-                        _state.value.cinema.copy(room = CinemaRoom.PRIVATE, elevation = 0)
-                    else _state.value.cinema,
+                    cinemaMode = _state.value.cinemaMode && !resolvedFormat.isImmersive,
                     vrProjection = plan.vrProjection,
                     subtitleTracks = plan.subtitleTracks,
                     selectedSubtitleGuid = plan.selectedSubtitleGuid.takeIf { it.isNotBlank() },
@@ -1357,8 +1348,7 @@ class PlayerController internal constructor(
             startPaused = startPaused,
             forceLegacyAudio = !surround,
             allowSurroundEffect = surround,
-            cachedAudio = if (surround && plan.isOffline && !plan.isOrbit) CachedAudioGate(plan) else null,
-            trustedOrbit = plan.isOrbit,
+            cachedAudio = if (surround && plan.isOffline) CachedAudioGate(plan) else null,
             surroundVisit = surroundVisits.getOrPut(plan.itemGuid to file) { SurroundVisit() },
             listener = object : Stereo2D3DPlaybackListener {
                 override fun onPrepared(durationMs: Long, videoWidth: Int, videoHeight: Int) {

@@ -7,4 +7,3 @@ gradlew.bat text eol=crlf
 *.jpg binary
 *.jpeg binary
 *.mp4 binary
-*.mkv binary

@@ -422,15 +422,9 @@ fun DetailScreen(
     }
 }
 
-/** All three demo entry points share this detail page. */
+/** A single built-in title reuses the normal details and playback surfaces, never a NAS repository. */
 @Composable
-internal fun DemoDetail(
-    demo: LocalDemo,
-    onPlay: (Int) -> Unit,
-    onOrbit: () -> Unit,
-    onTheme: () -> Unit,
-    onExit: () -> Unit,
-) {
+internal fun DemoDetail(demo: LocalDemo, onPlay: (Int) -> Unit, onTheme: () -> Unit, onExit: () -> Unit) {
     val position = demo.positionSec
     val movie = MediaItem(
         LocalDemo.ID, LocalDemo.TITLE, type = MediaType.VIDEO,
@@ -454,10 +448,10 @@ internal fun DemoDetail(
                 draft = null, local = null, readOnly = true, item = movie, isFavorite = false,
                 sources = emptyList(), selectedSourceIndex = 0, actionMessage = "",
                 onBack = onExit, onPlayFirst = { onPlay(position) }, onToggleFavorite = {},
-                onSelectSource = {}, bundledArtwork = R.drawable.halo_still, onRestart = { onPlay(0) }, onOrbit = onOrbit)
+                onSelectSource = {}, bundledArtwork = R.drawable.halo_still, onRestart = { onPlay(0) })
         }
         item {
-            Text("选择「空间影音体验」，在私人影厅观看 30 秒双目短片《光环之外·近轨》，体验 7.1 声道和实时映光。\n两部短片均可离线播放。演示设置仅当次有效，进度不会同步到片库。",
+            Text("演示仅播放内置短片，进度不会同步到片库。退出演示后清除本次进度。",
                 modifier = Modifier.padding(horizontal = PageHorizontalPadding, vertical = 24.dp),
                 fontSize = 16.sp, color = BrowseColors.textSecondary)
         }
@@ -486,7 +480,6 @@ private fun DetailHero(
     onSelectSource: (Int) -> Unit,
     bundledArtwork: Int? = null,
     onRestart: (() -> Unit)? = null,
-    onOrbit: (() -> Unit)? = null,
 ) {
     val episodeCountFormat = stringResource(R.string.detail_episode_count_short)
     val seasonFormat = stringResource(R.string.detail_season_number)
@@ -666,7 +659,6 @@ private fun DetailHero(
                         leading = { Glyph(Glyphs.Play, null, size = 17.dp, color = colors.onAccent) },
                     )
                     if (onRestart != null && item.watchedTs > 0) DetailChip("从头播放", false, onRestart)
-                    if (onOrbit != null) DetailChip("空间影音体验", false, onOrbit)
                     if (!readOnly) DetailChip(
                         label = if (isFavorite) {
                             stringResource(R.string.detail_btn_favorited)

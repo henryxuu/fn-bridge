@@ -5,6 +5,7 @@ import com.yingqiao.bridge.domain.usecase.SubtitleParser
 import com.yingqiao.bridge.ui.login.LoginUiState
 import com.yingqiao.bridge.ui.login.hasDemoPair
 import com.yingqiao.bridge.ui.login.isLocalDemo
+import com.yingqiao.bridge.ui.player.surroundPathVerified
 import java.io.File
 import org.junit.Assert.*
 import org.junit.Test
@@ -64,6 +65,25 @@ class LocalDemoTest {
         assertEquals(0, demo.positionSec)
         demo.rememberPosition(-1)
         assertEquals(0, demo.positionSec)
+    }
+
+    @Test fun onlyTheOriginalDemoIsBundledAndItsChoicesStayInOneVisit() {
+        val bundled = File("src/main/assets/showcase").walkTopDown()
+            .filter { it.isFile }.map { it.relativeTo(File("src/main/assets")).invariantSeparatorsPath }.toSet()
+        assertEquals(setOf(LocalDemo.VIDEO, LocalDemo.SUBTITLES), bundled)
+        for (fromLibrary in listOf(false, true)) {
+            val demo = LocalDemo(fromLibrary)
+            demo.rememberPosition(61, "halo-mono", captions = false)
+            val resumed = demo.plan(null, null, true)
+            assertEquals(61, resumed.startPositionSec)
+            assertEquals("halo-mono", resumed.selectedAudioGuid)
+            assertEquals("", resumed.selectedSubtitleGuid)
+            assertFalse(resumed.surroundPathVerified())
+            val fresh = LocalDemo(fromLibrary).plan(null, null, true)
+            assertEquals(0, fresh.startPositionSec)
+            assertEquals("halo-stereo", fresh.selectedAudioGuid)
+            assertEquals("halo-zh", fresh.selectedSubtitleGuid)
+        }
     }
 
     @Test fun offlineReviewCheckpointUsesRealSidecar() {

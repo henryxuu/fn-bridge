@@ -49,7 +49,6 @@ internal class AudioDecodeRoute(
     private val trueHd: Boolean,
     speed: Float,
     private val cachedAudio: CachedAudioGate? = null,
-    val orbit: Boolean = false,
 ) {
     @Volatile private var active: SurroundGuard? = null
     @Volatile private var currentSpeed = speed
@@ -57,14 +56,10 @@ internal class AudioDecodeRoute(
 
     val processing: Boolean get() = active?.attached == true
 
-    fun admits(format: Format): Boolean {
-        val supported = if (orbit) {
-            cachedAudio == null && acceptsOrbitPcm(format)
-        } else {
-            (dts && GuardedDtsRenderer.accepts(format)) || (trueHd && GuardedDtsRenderer.acceptsTrueHd(format))
-        }
-        return supported && format.streamKey().let { cachedAudio?.admits(it) != false && !visit.isLegacy(it) }
-    }
+    fun admits(format: Format): Boolean =
+        ((dts && GuardedDtsRenderer.accepts(format)) ||
+            (trueHd && GuardedDtsRenderer.acceptsTrueHd(format))) &&
+            format.streamKey().let { cachedAudio?.admits(it) != false && !visit.isLegacy(it) }
 
     fun decoder(format: Format): SurroundGuard? {
         val key = format.streamKey()

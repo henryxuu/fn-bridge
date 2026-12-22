@@ -14,7 +14,11 @@ check_playback_apk() {
         echo "$1 含已移除的深度模型、推理库或超分着色器。" >&2
         return 1
     fi
-    for asset in lib/arm64-v8a/libffmpegJNI.so assets/showcase/halo.mp4 assets/showcase/halo.zh.srt assets/showcase/orbit.mkv \
+    if printf '%s\n' "$entries" | grep '^assets/showcase/' | grep -Ev '^assets/showcase/(halo\.mp4|halo\.zh\.srt)$'; then
+        echo "$1 含非基础演示素材。" >&2
+        return 1
+    fi
+    for asset in lib/arm64-v8a/libffmpegJNI.so assets/showcase/halo.mp4 assets/showcase/halo.zh.srt \
         assets/licenses/GPL-3.0.txt; do
         printf '%s\n' "$entries" | grep -Fxq "$asset" || {
             echo "$1 缺少 $asset" >&2

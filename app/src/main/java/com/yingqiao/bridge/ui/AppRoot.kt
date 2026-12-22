@@ -379,7 +379,7 @@ internal fun AppRoot(
         if (demo != null && playerRequested && playerShell.phase == PlayerPhase.ERROR &&
             model.player.state.value.phase == PlayerPhase.ERROR) {
             closePlayer()
-            stageError = "暂时无法播放这部短片，请选择其他演示"
+            stageError = "暂时无法播放演示短片，请稍后重试"
         }
     }
 
@@ -436,7 +436,6 @@ internal fun AppRoot(
                 )
                 demo != null -> AppBackdrop {
                     DemoDetail(demo, onPlay = { start -> openPlayer(LocalDemo.ID, start) },
-                        onOrbit = { openPlayer(LocalDemo.ORBIT_ID, 0) },
                         onTheme = { demoLight = !demoLight },
                         onExit = { closePlayer(); onDemoChange(null) })
                 }
