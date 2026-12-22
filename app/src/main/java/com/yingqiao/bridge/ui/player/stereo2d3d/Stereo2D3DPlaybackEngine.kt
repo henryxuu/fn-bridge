@@ -22,6 +22,7 @@ import androidx.media3.common.VideoSize
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
+import androidx.media3.datasource.AssetDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
@@ -231,6 +232,7 @@ internal class Stereo2D3DPlaybackEngine(
     private val surroundVisit: SurroundVisit = SurroundVisit(guardFactory),
     private val allowSurroundEffect: Boolean = true,
     private val cachedAudio: CachedAudioGate? = null,
+    private val trustedOrbit: Boolean = false,
 ) {
     private var audioRoute: AudioDecodeRoute? = null
     fun surroundDiagnostics(): String = audioRoute?.diagnostics() ?: "retries=0 bypass"
@@ -421,10 +423,16 @@ internal class Stereo2D3DPlaybackEngine(
         directDataSourceFactory: DataSource.Factory?,
     ) {
         if (released.get()) return
-        val dataSourceFactory: DataSource.Factory = directDataSourceFactory ?: DefaultHttpDataSource.Factory()
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(15_000)
-            .setReadTimeoutMs(30_000)
+        val orbitAsset = isOrbitAsset(trustedOrbit, mediaUrl)
+        // A matching URL must not let a caller-supplied source substitute different PCM.
+        val dataSourceFactory: DataSource.Factory = if (orbitAsset) {
+            DataSource.Factory { AssetDataSource(appContext) }
+        } else {
+            directDataSourceFactory ?: DefaultHttpDataSource.Factory()
+                .setAllowCrossProtocolRedirects(true)
+                .setConnectTimeoutMs(15_000)
+                .setReadTimeoutMs(30_000)
+        }
 
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
@@ -437,14 +445,18 @@ internal class Stereo2D3DPlaybackEngine(
             .setPrioritizeTimeOverSizeThresholds(false)
             .build()
 
-        val route = if (supportsSurroundDecode(forceLegacyAudio, isHls, directSurfaceMode, vrFastPathMode) &&
-            GuardedDtsNative.anyAvailable
-        ) {
-            AudioDecodeRoute(
+        val route = when {
+            !supportsSurroundDecode(forceLegacyAudio, isHls, directSurfaceMode, vrFastPathMode) -> null
+            orbitAsset && cachedAudio == null -> AudioDecodeRoute(
+                surroundVisit, allowSurroundEffect, dts = false, trueHd = false,
+                speed = speed.coerceIn(0.5f, 2f), orbit = true,
+            )
+            !trustedOrbit && GuardedDtsNative.anyAvailable -> AudioDecodeRoute(
                 surroundVisit, allowSurroundEffect, GuardedDtsNative.available,
                 GuardedDtsNative.trueHdAvailable, speed.coerceIn(0.5f, 2f), cachedAudio,
             )
-        } else null
+            else -> null
+        }
         audioRoute = route
         val renderersFactory = CinemaRenderersFactory(
             route = route,
@@ -1156,10 +1168,17 @@ internal class Stereo2D3DPlaybackEngine(
             eventListener: AudioRendererEventListener,
             out: ArrayList<Renderer>,
         ) {
+            val first = out.size
             super.buildAudioRenderers(
                 context, extensionRendererMode, mediaCodecSelector, enableDecoderFallback,
                 audioSink, eventHandler, eventListener, out,
             )
+            if (route?.orbit == true) {
+                // A raw stream normally bypasses decoders. Prefer the PCM renderer
+                // for this asset only. The stock renderer remains for same-track retry.
+                out.add(first, OrbitPcmRenderer(eventHandler, eventListener, audioSink, output, route))
+                return
+            }
             val index = out.indexOfFirst { it is FfmpegAudioRenderer }
             if (index < 0) return
             // One FFmpeg slot preserves the original track groups, order and default choice.

@@ -373,10 +373,20 @@ internal fun AppRoot(
         runCatching { activity.startActivity(launchIntent) }
     }
 
+    // Keep the originating login/library/offline page and the demo visit intact.
+    // Failed assets must not present cache recovery or an online retry.
+    LaunchedEffect(demo, playerRequested, playerShell.phase) {
+        if (demo != null && playerRequested && playerShell.phase == PlayerPhase.ERROR &&
+            model.player.state.value.phase == PlayerPhase.ERROR) {
+            closePlayer()
+            stageError = "暂时无法播放这部短片，请选择其他演示"
+        }
+    }
+
     // Return to browse window once Stage back action stops the player.
     LaunchedEffect(playerRequested, playerShell.phase, playerShell.hasPlan) {
         if (playerRequested &&
-            playerShell.phase == PlayerPhase.IDLE &&
+            playerShell.phase == PlayerPhase.IDLE && model.player.state.value.phase == PlayerPhase.IDLE &&
             !playerShell.hasPlan
         ) {
             playerRequested = false
@@ -426,6 +436,7 @@ internal fun AppRoot(
                 )
                 demo != null -> AppBackdrop {
                     DemoDetail(demo, onPlay = { start -> openPlayer(LocalDemo.ID, start) },
+                        onOrbit = { openPlayer(LocalDemo.ORBIT_ID, 0) },
                         onTheme = { demoLight = !demoLight },
                         onExit = { closePlayer(); onDemoChange(null) })
                 }

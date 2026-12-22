@@ -2,13 +2,28 @@ package com.yingqiao.bridge.ui.player
 
 import com.yingqiao.bridge.data.download.OfflineMedia
 import com.yingqiao.bridge.data.repository.PlaybackPlan
+import com.yingqiao.bridge.data.repository.LocalDemo
 import com.yingqiao.bridge.domain.model.AudioTrack
+import com.yingqiao.bridge.domain.model.VideoFormat
 import com.yingqiao.bridge.ui.player.stereo2d3d.trackLanguage
+
+internal val PlaybackPlan.isOrbit: Boolean
+    get() = demo != null && itemGuid == LocalDemo.ORBIT_ID && playInfo.guid == itemGuid &&
+        playInfo.mediaGuid == itemGuid && playLink == null && completeCacheSourceId.isEmpty() &&
+        format == VideoFormat.SBS_3D && sourceIndex == 0 && selectedAudioGuid == LocalDemo.ORBIT_AUDIO &&
+        videoTracks.singleOrNull()?.let { it.mediaGuid == itemGuid && it.width == 1920 && it.height == 540 } == true &&
+        target.url == LocalDemo.ORBIT_URL && target.headers.isEmpty() && !target.isCloudDirect &&
+        !isTranscoding && !target.isHlsStream && fallbackTarget == null &&
+        audioTracks.singleOrNull()?.let {
+            it.guid == LocalDemo.ORBIT_AUDIO && it.mediaGuid == itemGuid && it.channels == 8 &&
+                it.layout == "7.1" && it.sampleRate == 48000 && it.codecName == "RAW"
+        } == true
 
 // Cache metadata alone is never evidence of a successful download. During local
 // playback the extractor must also verify each stream before it reaches a decoder.
 internal fun PlaybackPlan.surroundPathVerified(): Boolean {
-    if (isTranscoding || target.isHlsStream || demo != null) return false
+    if (demo != null || LocalDemo.owns(itemGuid) || target.url.startsWith("asset:")) return isOrbit
+    if (isTranscoding || target.isHlsStream) return false
     if (!isOffline) return completeCacheSourceId.isEmpty()
     if (!verifiedCacheFile()) return false
     return audioTracks.any { track ->
@@ -58,6 +73,12 @@ internal fun PlayerUiState.surroundStatus(processorStatus: String): String = whe
     !plan.surroundPathVerified() -> "未启用 · 当前播放方式不支持"
     playbackAudio.receivedChannels > 0 && playbackAudio.receivedChannels !in setOf(6, 8) ->
         "未启用 · 布局未确认"
+    plan.isOrbit -> when {
+        audioDecoderName.isNotBlank() && audioDecoderName != "orbit-pcm16-guarded" -> "未启用 · 当前使用兼容解码"
+        playbackAudio.receivedCodec.equals("RAW", true) && playbackAudio.receivedChannels == 8 &&
+            playbackAudio.outputChannels == 2 && audioDecoderName == "orbit-pcm16-guarded" -> processorStatus
+        else -> "未启用 · 布局未确认"
+    }
     playbackAudio.receivedCodec.isNotBlank() && !playbackAudio.receivedCodec.startsWith("DTS", true) &&
         !(playbackAudio.receivedCodec.equals("TrueHD", true) && playbackAudio.receivedChannels == 8) ->
         "未启用 · 当前音轨暂不支持"
@@ -79,6 +100,11 @@ internal fun PlaybackPlan.confirmedSurroundLayout(
     if (isTranscoding || target.isHlsStream || menuGuid.isBlank()) return null
     val actual = discovered.getOrNull(selectedIndex) ?: return null
     val source = audioTracks.singleOrNull { it.guid == menuGuid } ?: return null
+    if (demo != null) {
+        // Only this built-in master fixes the channel order. The renderer checks actual PCM16.
+        return "7.1".takeIf { isOrbit && discovered.size == 1 && actual.channels == 8 &&
+            actual.sampleRate == 48000 && actual.codecName.equals("RAW", true) }
+    }
     if (source.mediaGuid.isNotBlank() && source.mediaGuid != playInfo.mediaGuid) return null
     if (itemGuid.startsWith(OfflineMedia.PREFIX) &&
         (!verifiedCacheFile() || !source.cachedCandidate(completeCacheSourceId) || actual.sampleRate != 48_000)

@@ -32,6 +32,7 @@ import com.yingqiao.bridge.domain.model.SubtitleSettings
 import com.yingqiao.bridge.domain.model.SubtitleTrack
 import com.yingqiao.bridge.domain.model.VideoFormat
 import com.yingqiao.bridge.domain.model.CinemaSettings
+import com.yingqiao.bridge.domain.model.CinemaRoom
 import com.yingqiao.bridge.domain.model.VrHudPosition
 import com.yingqiao.bridge.domain.model.VrProjectionType
 import com.yingqiao.bridge.domain.usecase.SubtitleParser
@@ -308,6 +309,17 @@ class PlayerController internal constructor(
     private var lastRequestedItemGuid: String? = null
     private var transcodeRecoveryCount = 0
     private var lastTranscodeRecoveryAtMs = 0L
+    // A demo can be LOADING or failing before a plan is visible. Keep writes isolated
+    // for the entire request and restore the unmute target as well as persisted values.
+    private var preDemoUnmute: Float? = null
+    private val inDemo get() = preDemoUnmute != null
+    private val personalSettings get() = configStore.takeUnless { inDemo }
+
+    private fun leaveDemo() {
+        lastNonZeroVolume = preDemoUnmute ?: return
+        preDemoUnmute = null
+    }
+
     private var lastNonZeroVolume = configStore.getPlayerVolume().takeIf { it > 0.02f } ?: 0.7f
     private val releasing = AtomicBoolean(false)
     private var subtitleBitmapJob: Job? = null
@@ -415,6 +427,7 @@ class PlayerController internal constructor(
     ) {
         // Preserve the source when the player reopens the same clip to change format.
         val sample = demo ?: _state.value.plan?.takeIf { it.itemGuid == itemGuid }?.demo
+        val demoRequest = sample != null || LocalDemo.owns(itemGuid)
         val previousPlan = _state.value.plan?.takeIf {
             it.itemGuid == itemGuid || (!it.isOffline && it.playInfo.guid == itemGuid)
         }
@@ -454,6 +467,11 @@ class PlayerController internal constructor(
             lastTranscodeRecoveryAtMs = 0L
         }
         releasePlayer()
+        if ((inDemo || demoRequest) && (!replacing || inDemo != demoRequest)) {
+            leaveDemo()
+            _state.value = buildPersistedState()
+            if (demoRequest) preDemoUnmute = lastNonZeroVolume
+        }
         onlineRetry = retry
         playbackOwner = AppGraph.posters?.namespace
         // Opening a new item must always re-detect its format. The previous
@@ -496,7 +514,7 @@ class PlayerController internal constructor(
             var openingCache = false
             try {
                 // A queued stop/seek must reach disk before a rapid return to this title.
-                val resume = if (!replacing && sample == null && !previewingOffline &&
+                val resume = if (!replacing && !demoRequest && !previewingOffline &&
                     !bypassCache && !forceCompatibleTranscode && cachedProgress != null) {
                     withContext(cachedProgress.writer) { cachedProgress.target(itemGuid, requestedMediaGuid) }
                 } else null
@@ -507,14 +525,15 @@ class PlayerController internal constructor(
                     if (position > 0) allowOpeningSkip = false
                     position
                 }
-                val recentPositions = if (requestedSec == null && sample == null &&
+                val recentPositions = if (requestedSec == null && !demoRequest &&
                     !actualItem.startsWith(OfflineMedia.PREFIX)) reports.recentPositions(itemGuid) else emptyMap()
                 val resolution = withContext(Dispatchers.IO) {
                     check(retry == null || retry.active()) { "无法确认原片，请返回后重试" }
-                    if (sample != null || itemGuid == LocalDemo.ID) {
-                        check(sample != null && itemGuid == LocalDemo.ID)
+                    if (demoRequest) {
+                        check(sample != null && LocalDemo.owns(itemGuid))
                         check(sample.fromLibrary == (AppGraph.currentAccount() != null))
-                        sample.plan(audioGuid, subtitleGuid, autoSubtitle)
+                        if (itemGuid == LocalDemo.ORBIT_ID) sample.orbitPlan()
+                        else sample.plan(audioGuid, subtitleGuid, autoSubtitle)
                     } else if (actualItem.startsWith(OfflineMedia.PREFIX)) {
                         openingCache = true
                         failedCachePosition = requestedSec
@@ -573,10 +592,14 @@ class PlayerController internal constructor(
                 }
                 proxyUrl = if (needsLocalProxy) registeredUrl else null
                 prepared = false
-                val requestedMs = if (replacing) previousMs else (requestedSec ?: plan.startPositionSec) * 1000L
+                val requestedMs = when {
+                    replacing -> previousMs
+                    plan.isOrbit -> 0L
+                    else -> (requestedSec ?: plan.startPositionSec) * 1000L
+                }
                 startPositionMs = playbackStartMs(requestedMs, plan.durationSec, replacing || preserveTranscodeRecovery || plan.demo != null)
                 if (plan.isOffline && plan.demo == null) lastReportedSec = (startPositionMs / 1000).toInt()
-                val volume = configStore.getPlayerVolume()
+                val volume = if (inDemo) _state.value.volume else configStore.getPlayerVolume()
                 val initialDurationMs = plan.durationSec * 1000L
                 val sourceTrack = plan.videoTracks.getOrNull(plan.sourceIndex)
                 val initialWidth = sourceTrack?.width?.takeIf { it > 0 } ?: 0
@@ -608,11 +631,15 @@ class PlayerController internal constructor(
                 _state.value = _state.value.copy(
                     phase = PlayerPhase.PREPARED,
                     plan = plan,
-                    cinemaMode = _state.value.cinemaMode && !resolvedFormat.isImmersive,
+                    cinemaMode = ((!replacing && plan.isOrbit) || _state.value.cinemaMode) && !resolvedFormat.isImmersive,
+                    cinema = if (!replacing && plan.isOrbit)
+                        _state.value.cinema.copy(room = CinemaRoom.PRIVATE, elevation = 0)
+                    else _state.value.cinema,
                     vrProjection = plan.vrProjection,
                     subtitleTracks = plan.subtitleTracks,
                     selectedSubtitleGuid = plan.selectedSubtitleGuid.takeIf { it.isNotBlank() },
-                    subtitlesDisabled = !autoSubtitle && subtitleGuid.isNullOrBlank(),
+                    subtitlesDisabled = if (plan.demo != null) plan.selectedSubtitleGuid.isBlank()
+                        else !autoSubtitle && subtitleGuid.isNullOrBlank(),
                     audioTracks = plan.audioTracks,
                     selectedAudioGuid = plan.selectedAudioGuid.ifBlank {
                         plan.audioTracks.firstOrNull { it.isDefault }?.guid
@@ -816,7 +843,7 @@ class PlayerController internal constructor(
         }
         runCatching { player?.setVolume(value) }
         runCatching { stereoEngine?.setVolume(value) }
-        configStore.setPlayerVolume(value)
+        personalSettings?.setPlayerVolume(value)
         _state.value = _state.value.copy(volume = value)
     }
 
@@ -833,34 +860,34 @@ class PlayerController internal constructor(
     fun setBrightness(brightness: Float) {
         val value = brightness.coerceIn(0.25f, 1.60f)
         runCatching { stereoEngine?.updateVideoBrightness(value) }
-        configStore.setPlayerBrightness(value)
+        personalSettings?.setPlayerBrightness(value)
         _state.value = _state.value.copy(brightness = value)
     }
 
     fun setHdrBrightness(value: Float) {
         val v = value.coerceIn(0f, 1f)
-        configStore.setHdrBrightness(v)
+        personalSettings?.setHdrBrightness(v)
         _state.value = _state.value.copy(hdrBrightness = v)
         pushColorAdjustments()
     }
 
     fun setVideoSaturation(value: Float) {
         val v = value.coerceIn(0f, 1f)
-        configStore.setVideoSaturation(v)
+        personalSettings?.setVideoSaturation(v)
         _state.value = _state.value.copy(videoSaturation = v)
         pushColorAdjustments()
     }
 
     fun setVideoContrast(value: Float) {
         val v = value.coerceIn(0f, 1f)
-        configStore.setVideoContrast(v)
+        personalSettings?.setVideoContrast(v)
         _state.value = _state.value.copy(videoContrast = v)
         pushColorAdjustments()
     }
 
     fun setHighNitsClip(value: Int) {
         val v = value.coerceIn(0, 3)
-        configStore.setHighNitsClip(v)
+        personalSettings?.setHighNitsClip(v)
         _state.value = _state.value.copy(highNitsClip = v)
         pushColorAdjustments()
     }
@@ -872,14 +899,14 @@ class PlayerController internal constructor(
         _state.value = _state.value.copy(subtitleSettings = next)
         stereoEngine?.updateSubtitleSettings(next)
         if (next.delayMs != previous.delayMs) updateSubtitle(_progress.value.positionMs)
-        configStore.setSubtitleSettings(next)
+        personalSettings?.setSubtitleSettings(next)
     }
 
     fun resetColorAdjustments() {
-        configStore.setHdrBrightness(0.5f)
-        configStore.setVideoSaturation(0.5f)
-        configStore.setVideoContrast(0.5f)
-        configStore.setHighNitsClip(0)
+        personalSettings?.setHdrBrightness(0.5f)
+        personalSettings?.setVideoSaturation(0.5f)
+        personalSettings?.setVideoContrast(0.5f)
+        personalSettings?.setHighNitsClip(0)
         _state.value = _state.value.copy(
             hdrBrightness = 0.5f,
             videoSaturation = 0.5f,
@@ -960,7 +987,7 @@ class PlayerController internal constructor(
     internal fun setVirtualSurroundAuto(enabled: Boolean) {
         val current = _state.value
         if (!current.inSurroundCinema || current.virtualSurroundAuto == enabled) return
-        if (current.plan?.demo == null) configStore.virtualSurroundAuto = enabled
+        personalSettings?.virtualSurroundAuto = enabled
         _state.value = current.copy(virtualSurroundAuto = enabled)
         syncSurround()
     }
@@ -976,7 +1003,7 @@ class PlayerController internal constructor(
     fun configureCinema(settings: CinemaSettings) {
         val next = settings.bounded()
         if (_state.value.cinema == next) return
-        configStore.setCinemaSettings(next)
+        personalSettings?.setCinemaSettings(next)
         _state.value = _state.value.copy(cinema = next)
     }
 
@@ -987,13 +1014,13 @@ class PlayerController internal constructor(
 
     fun setVrFov(value: Float) {
         val fov = value.coerceIn(90f, 180f)
-        configStore.setVrFov(fov)
+        personalSettings?.setVrFov(fov)
         _state.value = _state.value.copy(vrFov = fov)
     }
 
     fun setVrScreenDistance(value: Float) {
         val distance = value.coerceIn(5f, 30f)
-        configStore.setVrScreenDistance(distance)
+        personalSettings?.setVrScreenDistance(distance)
         _state.value = _state.value.copy(vrScreenDistance = distance)
     }
 
@@ -1004,14 +1031,14 @@ class PlayerController internal constructor(
 
     fun setVrHudPosition(position: VrHudPosition) {
         if (!position.isFinite || position == _state.value.vrHudPosition) return
-        configStore.setVrHudPosition(position)
+        personalSettings?.setVrHudPosition(position)
         _state.value = _state.value.copy(vrHudPosition = position)
     }
 
     fun resetVrHudPosition() = setVrHudPosition(VrHudPosition.Home)
 
     fun setAutoSkip(value: Boolean) {
-        configStore.setAutoSkip(value)
+        personalSettings?.setAutoSkip(value)
         _state.value = _state.value.copy(autoSkip = value)
     }
 
@@ -1232,6 +1259,7 @@ class PlayerController internal constructor(
         lastRequestedItemGuid = null
         synchronized(this) { attachedSurfaces.clear() }
         releasePlayerInternal()
+        leaveDemo()
         _progress.value = PlayerProgressState()
         _state.value = buildPersistedState()
     }
@@ -1329,7 +1357,8 @@ class PlayerController internal constructor(
             startPaused = startPaused,
             forceLegacyAudio = !surround,
             allowSurroundEffect = surround,
-            cachedAudio = if (surround && plan.isOffline) CachedAudioGate(plan) else null,
+            cachedAudio = if (surround && plan.isOffline && !plan.isOrbit) CachedAudioGate(plan) else null,
+            trustedOrbit = plan.isOrbit,
             surroundVisit = surroundVisits.getOrPut(plan.itemGuid to file) { SurroundVisit() },
             listener = object : Stereo2D3DPlaybackListener {
                 override fun onPrepared(durationMs: Long, videoWidth: Int, videoHeight: Int) {
@@ -1898,6 +1927,13 @@ class PlayerController internal constructor(
         // The engine is now idle and may report zero. Preserve the last confirmed position.
         if (prepared) reportProgress(force = true)
         prepared = false
+        if (plan.demo != null) {
+            _state.value = _state.value.copy(
+                phase = PlayerPhase.ERROR, playing = false, error = "暂时无法播放这部短片",
+                canRetryAudio = false, canRetryOnline = false,
+            )
+            return
+        }
         val fileIssue = withContext(Dispatchers.IO) {
             runCatching { OfflineMedia.playbackFileIssue(plan.itemGuid) }.getOrNull()
         }
@@ -2083,9 +2119,10 @@ class PlayerController internal constructor(
             // Never resolve a server track from a local playback plan.
             val parsedSidecar = withContext(Dispatchers.IO) {
                 val text = when {
-                    plan.demo != null -> runCatching {
+                    plan.demo != null && plan.itemGuid == LocalDemo.ID -> runCatching {
                         appContext.assets.open(LocalDemo.SUBTITLES).bufferedReader().use { it.readText() }
                     }.getOrNull()
+                    plan.demo != null -> null
                     plan.isOffline && track?.isExternal == true -> localSubtitle(plan.itemGuid, effectiveGuid)
                     plan.isOffline -> null
                     else -> runCatching { repository.downloadSubtitle(effectiveGuid) }.getOrNull()
@@ -2305,7 +2342,10 @@ class PlayerController internal constructor(
         val durationSec = (currentProgress.durationMs / 1000L).toInt().takeIf { it > 0 } ?: plan.durationSec
         val positionSec = if (ended && durationSec > 0) durationSec else (currentProgress.positionMs / 1000L).toInt()
         if (plan.demo != null) {
-            if (prepared) plan.demo.rememberPosition(positionSec)
+            if (prepared && plan.itemGuid == LocalDemo.ID) {
+                val state = _state.value
+                plan.demo.rememberPosition(positionSec, state.selectedAudioGuid, !state.subtitlesDisabled)
+            }
             return
         }
         if (plan.isOffline) {
@@ -2433,7 +2473,7 @@ class PlayerController internal constructor(
             _state.value = _state.value.clearDecoderInfo().copy(
                 phase = PlayerPhase.IDLE,
                 plan = null,
-                virtualSurroundAuto = configStore.virtualSurroundAuto,
+                virtualSurroundAuto = if (inDemo) _state.value.virtualSurroundAuto else configStore.virtualSurroundAuto,
                 playing = false,
                 subtitleText = "",
                 endedWithNext = false,

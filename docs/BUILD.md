@@ -1,6 +1,6 @@
 # 构建与安装 FN Bridge
 
-V1.1 开发构建 44 以 [V1.0.2 稳定标签](https://github.com/henryxuu/fn-bridge/tree/V1.0.2)的构建 34 为基础。开发分支默认给 Debug 与未签名 Release 打入相同的[受控解码库](#surround-build)。构建旧标签时以对应版本的说明为准。
+V1.1 构建 45 以 [V1.0.2 稳定标签](https://github.com/henryxuu/fn-bridge/tree/V1.0.2)的构建 34 为基础。该版本默认给 Debug 与未签名 Release 打入相同的[受控解码库](#surround-build)。构建旧标签时以对应版本的说明为准。
 
 ## 环境
 
@@ -10,18 +10,18 @@ V1.1 开发构建 44 以 [V1.0.2 稳定标签](https://github.com/henryxuu/fn-br
 
 <a id="development-11"></a>
 
-## 从开发分支构建 V1.1
+## 从源码标签构建 V1.1
 
-开发分支会继续更新，复现构建 44 时请核对提交与 [app/build.gradle.kts](../app/build.gradle.kts) 中的 `versionName = "1.1"`、`versionCode = 44`。
+复现构建 45 时请核对提交与 [app/build.gradle.kts](../app/build.gradle.kts) 中的 `versionName = "1.1"`、`versionCode = 45`。
 
 ```sh
-git clone --branch codex/v1.1 --single-branch https://github.com/henryxuu/fn-bridge.git
+git clone --branch V1.1 --single-branch https://github.com/henryxuu/fn-bridge.git
 cd fn-bridge
 git rev-parse HEAD
 ./fnbridge check
 ```
 
-上述命令生成本地构建产物，不运行头显测试。源码包含原演示片《光环之外》，未包含《光环之外·近轨》或专项测试影片。设备用例 `GuardedDtsNativeTest` 中依赖可选合成片的测试在缺少样片时会跳过。
+上述命令生成本地构建产物，不运行头显测试。源码包含原演示片《光环之外》和新片《光环之外·近轨》，飞牛上的电影与专项测试片不随源码分发。设备用例 `GuardedDtsNativeTest` 中依赖可选合成片的测试在缺少样片时会跳过。
 
 ## 项目内开发入口
 
@@ -120,3 +120,7 @@ adb -s SERIAL install -r app/build/outputs/apk/debug/app-debug.apk
 ## V1.1 构建 41 · 仅两种影院映光
 
 沿用构建 40 的构建和升级方式。窗口「更多 → 亮度」仅保留亮度调节，旧氛围光偏好不再读取。窗口不应出现光层、点光、聚光或光效取色。进入影院后仍从「影院调节 → 映光」选择关闭、柔和或标准。返回窗口时确认 `CinemaAmbient` 停止提交采样，再进影院应按两厅共用档位恢复。
+
+### 构建 45 的双目演示素材
+
+调试包和未签名 Release 均需包含 `assets/showcase/orbit.mkv`。双目演示和原演示均离线内置。使用仓库中的成片无需安装编码器。需要独立复核画面视差、音频声道及时间戳时，按[短片制作说明](../tools/orbit/README.md)执行。一般的八声道文件不会因为这条演示路径而被假定有固定布局。
