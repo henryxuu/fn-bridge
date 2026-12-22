@@ -93,38 +93,32 @@ internal class CinemaStage(initialRoom: CinemaRoom, visit: CinemaVisit) {
     private val textures = mutableMapOf<CinemaFinish, TextureResource>()
     private val meshes = mutableMapOf<CinemaPart, MeshResource>()
     private var active = true
-    private var lightAvailable = true
+    var lightAvailable by mutableStateOf(true)
+        private set
+    private var lightLayout: CinemaLayout? = null
+    private var lastSample = AmbientLightSample()
+    private var lastBrightness = 1f
+    private var lastGain: Float? = null
+    private var placedReduced: Boolean? = null
+    private val shown = mutableMapOf<CinemaPart, ScreenLight>()
+    private var reportedRoom: CinemaRoom? = null
 
     /** Prepare hidden layers first. A cancelled request must not partially switch rooms. */
     suspend fun place(layout: CinemaLayout, settings: CinemaSettings, withLight: Boolean): CinemaRoom {
         val room = settings.room
-        var illuminated = withLight && lightAvailable
+        // Room resources and light resources have separate failure domains. Finish
+        // the former even if a particular additive material could not be allocated.
         try {
             for (part in CinemaPart.entries) {
-                if (!part.visible(room, illuminated)) continue
-                val layer = try {
-                    layers[part] ?: buildLayer(part)
-                } catch (cancel: CancellationException) {
-                    throw cancel
-                } catch (e: Exception) {
-                    if (part.finish() != CinemaFinish.FALLOFF) throw e
-                    // A missing reflection must never take the room down with it.
-                    lightAvailable = false
-                    illuminated = false
-                    Log.w("FnCinema", "reflection unavailable", e)
-                    continue
-                }
+                if (!part.visible(room, false)) continue
+                val layer = layers[part] ?: buildLayer(part)
                 if (!active) throw CancellationException("Stage closed")
-                val pos = layout.placement(part)
-                layer.components[TransformComponent::class.java]?.apply {
-                    setPosition(Vector3(pos.x, pos.y, pos.z))
-                    setScaleVector(Vector3(pos.width, 1f, pos.depth))
-                }
+                layer.position(layout.placement(part))
             }
-            layers.forEach { (part, entity) -> entity.enabled = part.visible(room, illuminated) }
+            layers.forEach { (part, entity) ->
+                if (!part.lightLayer) entity.enabled = part.visible(room, false)
+            }
             displayed = room
-            if (withLight && !lightAvailable) notice = "映光暂不可用"
-            Log.i("FnCinema", "room applied=$room seat=${settings.seat} light=$illuminated")
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (e: Exception) {
@@ -133,13 +127,40 @@ internal class CinemaStage(initialRoom: CinemaRoom, visit: CinemaVisit) {
             notice = if (room == CinemaRoom.PRIVATE) "影厅加载失败，已返回暗场。点私人影厅重试" else "映光暂不可用"
             Log.w("FnCinema", "room failed=$room actual=$displayed", e)
         }
+        hideLight()
+        if (reportedRoom != displayed || !withLight) reportedRoom = null
+        if (withLight) {
+            try {
+                for (part in CinemaPart.entries) {
+                    if (part.lightLayer && part.visible(displayed, true) && part !in layers) buildLayer(part)
+                }
+                if (!active) throw CancellationException("Stage closed")
+                lightLayout = layout
+                lightAvailable = true
+                // A paused movie may have delivered its only sample before upload completed.
+                light(lastSample, lastGain ?: settings.light.gain, lastBrightness)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (e: Exception) {
+                failLight(e)
+            }
+        } else {
+            lastSample = AmbientLightSample()
+            lastGain = null
+        }
         requested = null
+        Log.i("FnCinema", "room applied=$displayed seat=${settings.seat} light=${withLight && lightAvailable}")
         return displayed
+    }
+
+    private fun Entity.position(pos: CinemaPlacement) {
+        val transform = checkNotNull(components[TransformComponent::class.java])
+        transform.setPosition(Vector3(pos.x, pos.y, pos.z))
+        transform.setScaleVector(Vector3(pos.width, pos.height, pos.depth))
     }
 
     private suspend fun buildLayer(part: CinemaPart): Entity {
         val finish = part.finish()
-        val pool = finish == CinemaFinish.FALLOFF
         if (textures[finish] == null) {
             val pixels = withContext(Dispatchers.Default) { finish.pixels() }
             if (!active) throw CancellationException("Stage closed")
@@ -147,15 +168,16 @@ internal class CinemaStage(initialRoom: CinemaRoom, visit: CinemaVisit) {
             textures[finish] = TextureResource.create(bitmap)
         }
         val material = materials.getOrPut(part) {
-            UnlitMaterial.create(if (pool) BlendingMode.ADD else BlendingMode.OPAQUE)
+            UnlitMaterial.create(if (part.lightLayer) BlendingMode.ADD else BlendingMode.OPAQUE)
         }
         material.setCullingMode(MaterialCullingMode.NONE)
         // These are authored SDR maps, independent of tone mapping on the video.
-        if (!pool) material.setApplyToneMapping(false)
+        material.setApplyToneMapping(false)
         material.setBaseColorTexture(textures.getValue(finish))
-        material.setBaseColor(if (pool) Color4(0f, 0f, 0f, 1f) else Color4(1f, 1f, 1f, 1f))
-        if (pool) {
+        material.setBaseColor(if (part.lightLayer) Color4(0f, 0f, 0f, 1f) else Color4(1f, 1f, 1f, 1f))
+        if (part.lightLayer) {
             material.setOpacity(1f)
+            material.setDepthTest(true)
             material.setDepthWrite(false)
         }
         val mesh = meshes.getOrPut(part) { part.mesh().upload("FnCinema_" + part.name) }
@@ -174,22 +196,68 @@ internal class CinemaStage(initialRoom: CinemaRoom, visit: CinemaVisit) {
     }
 
     fun light(sample: AmbientLightSample, gain: Float, brightness: Float) {
-        if (!active || !lightAvailable) return
-        fun update(part: CinemaPart, edge: ScreenLight) {
-            val material = materials[part] ?: return
-            val rgb = reflectedLight(edge, sample.bottom, gain, brightness)
-            material.setBaseColor(Color4(rgb.r, rgb.g, rgb.b, 1f))
-        }
+        if (!active) return
+        lastSample = sample
+        lastBrightness = brightness
+        lastGain = gain
+        val layout = lightLayout ?: return
         try {
-            update(CinemaPart.LEFT_POOL, sample.left)
-            update(CinemaPart.RIGHT_POOL, sample.right)
-        } catch (e: Exception) {
-            lightAvailable = false
-            for (part in listOf(CinemaPart.LEFT_POOL, CinemaPart.RIGHT_POOL)) {
-                runCatching { layers[part]?.enabled = false }
+            for (part in CinemaPart.entries) {
+                if (!part.lightLayer || !part.visible(displayed, true)) continue
+                val layer = layers.getValue(part)
+                if (placedReduced != sample.reduced) {
+                    layer.position(layout.placement(part, displayed, sample.reduced))
+                }
+                val rgb = part.reflectedLight(sample, displayed, gain, brightness)
+                val old = shown[part]
+                if (rgb.peak < .0001f) {
+                    if (old != null) {
+                        layer.enabled = false
+                        // Forget the submitted colour too. Identical light after a
+                        // black frame still needs to turn the entity back on.
+                        shown.remove(part)
+                    }
+                    continue
+                }
+                if (old != null && abs(rgb.r - old.r) < .0001f && abs(rgb.g - old.g) < .0001f &&
+                    abs(rgb.b - old.b) < .0001f) continue
+                materials.getValue(part).setBaseColor(Color4(rgb.r, rgb.g, rgb.b, 1f))
+                if (old == null) layer.enabled = true
+                shown[part] = rgb
             }
-            Log.w("FntvVrStage", "Reflected light unavailable for this session", e)
+            placedReduced = sample.reduced
+            if (shown.isNotEmpty() && reportedRoom != displayed) {
+                reportedRoom = displayed
+                Log.i("FnCinema", "light submitted room=$displayed gain=$gain reduced=${sample.reduced} layers=${shown.keys}")
+            }
+        } catch (e: Exception) {
+            failLight(e)
         }
+    }
+
+    private fun hideLight() {
+        lightLayout = null
+        placedReduced = null
+        shown.clear()
+        for ((part, layer) in layers) {
+            if (part.lightLayer) runCatching { layer.enabled = false }
+        }
+    }
+
+    private fun failLight(cause: Exception) {
+        hideLight()
+        lightAvailable = false
+        lastSample = AmbientLightSample()
+        lastGain = null
+        reportedRoom = null
+        for (part in CinemaPart.entries) {
+            if (!part.lightLayer) continue
+            runCatching { layers.remove(part)?.destroy() }
+            runCatching { materials.remove(part)?.close() }
+        }
+        runCatching { textures.remove(CinemaFinish.FALLOFF)?.close() }
+        notice = "映光暂不可用"
+        Log.w("FnCinema", "Light disabled for $displayed", cause)
     }
 
     fun dispose() {

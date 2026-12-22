@@ -28,6 +28,7 @@ import com.yingqiao.bridge.ui.player.mesh
 import com.yingqiao.bridge.ui.player.placement
 import com.yingqiao.bridge.ui.player.reflectedLight
 import com.yingqiao.bridge.ui.player.stageSurface
+import com.yingqiao.bridge.ui.player.stereo2d3d.AmbientLightSample
 import com.yingqiao.bridge.ui.player.stereo2d3d.ScreenLight
 import com.yingqiao.bridge.ui.player.visible
 import kotlin.math.abs
@@ -116,6 +117,32 @@ class CinemaTest {
         }
         for (panel in PlayerPanel.entries) {
             assertEquals(PlayerPanel.CONTROLS, cinemaBackTarget(panel, null))
+        }
+    }
+
+    @Test fun windowsNeverRequestLightAndBothRoomsKeepTheSelectedGrade() {
+        for (room in CinemaRoom.entries) for (light in CinemaLight.entries) {
+            val prefs = defaults.copy(room = room, light = light)
+            for (format in listOf(VideoFormat.MONO_2D, VideoFormat.SBS_3D)) {
+                val window = PlayerUiState(plan = localPlan(format), cinema = prefs, brightness = .65f)
+                assertTrue(window.supportsVideoEffects)
+                assertFalse(window.wantsCinemaLight)
+                val hall = window.withCinemaMode(true)
+                assertEquals(light != CinemaLight.OFF, hall.wantsCinemaLight)
+                val back = hall.withCinemaMode(false)
+                assertFalse(back.wantsCinemaLight)
+                assertEquals(.65f, back.brightness, 0f)
+                assertEquals(prefs, back.cinema)
+                assertEquals(hall.wantsCinemaLight, back.withCinemaMode(true).wantsCinemaLight)
+            }
+        }
+    }
+
+    @Test fun inactiveAndBypassSourcesNeverRequestCinemaLight() {
+        val state = PlayerUiState(cinemaMode = true, cinema = defaults.copy(light = CinemaLight.NORMAL))
+        assertFalse(state.wantsCinemaLight)
+        for (format in listOf(VideoFormat.MV_HEVC_3D, VideoFormat.VR180_3D, VideoFormat.VR360_2D)) {
+            assertFalse(state.copy(plan = localPlan(format)).wantsCinemaLight)
         }
     }
 
@@ -281,6 +308,7 @@ class CinemaTest {
         assertTrue(CinemaPart.entries.none { it.visible(CinemaRoom.DARK, false) })
         assertEquals(2, CinemaPart.entries.count { it.visible(CinemaRoom.DARK, true) })
         assertEquals(4, CinemaPart.entries.count { it.visible(CinemaRoom.PRIVATE, false) })
+        assertEquals(8, CinemaPart.entries.count { it.visible(CinemaRoom.PRIVATE, true) })
         val geometry = CinemaPart.entries.map { it.mesh() }
         assertTrue(geometry.sumOf { it.indices.size / 3 } < 15000)
         for (m in geometry) {
@@ -292,14 +320,138 @@ class CinemaTest {
     @Test fun zeroLightAtBlackAndNoResidualLightWhenDisabled() {
         val black = ScreenLight()
         val amber = ScreenLight(.96f, .55f, .1f)
-        assertEquals(black, reflectedLight(black, black, 1f, 1f))
-        assertEquals(black, reflectedLight(amber, amber, 0f, 1f))
-        val soft = reflectedLight(amber, black, .55f, 1f)
+        val frame = AmbientLightSample(left = amber, right = amber, bottom = amber)
+        for (part in CinemaPart.entries.filter { it.lightLayer }) {
+            assertEquals(black, part.reflectedLight(AmbientLightSample(), CinemaRoom.PRIVATE, 1f, 1f))
+            assertEquals(black, part.reflectedLight(frame, CinemaRoom.PRIVATE, 0f, 1f))
+            assertEquals(black, part.reflectedLight(frame, CinemaRoom.PRIVATE, 1f, 0f))
+        }
+        val soft = CinemaPart.LEFT_POOL.reflectedLight(frame, CinemaRoom.PRIVATE, .55f, 1f)
         assertTrue(soft.r > soft.g && soft.g > soft.b)
-        assertTrue(reflectedLight(amber, black, 1f, 1f).peak > soft.peak)
+        assertTrue(CinemaPart.LEFT_POOL.reflectedLight(frame, CinemaRoom.PRIVATE, 1f, 1f).peak > soft.peak)
         val pool = CinemaFinish.FALLOFF
         val pixels = pool.pixels()
         assertTrue(pixels[0] == 0xff000000.toInt())
         assertTrue(pixels[(pool.height / 2) * pool.width + pool.width / 2] and 255 > 250)
+    }
+
+    @Test fun wallAndStageUseSeparateLocalSourcesAndDarkRoomKeepsOnlyFaintPools() {
+        val black = ScreenLight()
+        val amber = ScreenLight(.9f, .4f, .1f)
+        val blue = ScreenLight(.1f, .3f, .9f)
+        val frame = AmbientLightSample(
+            bottom = amber, // Deliberately contradictory. Shared bottom must not leak left.
+            bottomZones = listOf(black, black, amber, black),
+            leftZones = listOf(blue, black, black),
+            rightZones = listOf(black, amber, black),
+        )
+        fun CinemaPart.light(room: CinemaRoom = CinemaRoom.PRIVATE, reduced: Boolean = false) =
+            reflectedLight(frame.copy(reduced = reduced), room, 1f, 1f)
+        val left = CinemaPart.LEFT_SPILL.light()
+        val right = CinemaPart.RIGHT_SPILL.light()
+        assertTrue(left.b > left.r && right.r > right.b)
+        assertEquals(black, CinemaPart.LEFT_POOL.light())
+        val stage = CinemaPart.RIGHT_POOL.light()
+        val dark = CinemaPart.RIGHT_POOL.light(CinemaRoom.DARK)
+        assertTrue(stage.r > stage.b && dark.r > 0f && dark.r < stage.r)
+        assertEquals(black, CinemaPart.RIGHT_SPILL.light(CinemaRoom.DARK))
+        assertEquals(black, CinemaPart.LEFT_SPILL.light(reduced = true))
+        assertEquals(stage, CinemaPart.RIGHT_POOL.light(reduced = true))
+    }
+
+    @Test fun nightRaidMidtonesSurviveTheFalloffAndBothRoomsLimitHighlights() {
+        // B39 sampled zone-max luma near 01:19:15.032. Use neutral test colours and
+        // leave the other zones black. These are material values, not headset nits.
+        fun gray(v: Float) = ScreenLight(v, v, v)
+        val black = ScreenLight()
+        val frame = AmbientLightSample(
+            rightZones = listOf(gray(.681f), black, black),
+            bottomZones = listOf(black, black, gray(.369f), black),
+        )
+        val pool = CinemaPart.RIGHT_POOL
+        val wall = CinemaPart.RIGHT_SPILL
+        val normal = pool.reflectedLight(frame, CinemaRoom.PRIVATE, 1f, 1f).peak
+        val soft = pool.reflectedLight(frame, CinemaRoom.PRIVATE, .55f, 1f).peak
+        val dark = pool.reflectedLight(frame, CinemaRoom.DARK, 1f, 1f).peak
+        assertEquals(.085f, normal, .002f)
+        assertEquals(.047f, soft, .002f)
+        assertEquals(.040f, dark, .002f)
+        assertEquals(.102f, wall.reflectedLight(frame, CinemaRoom.PRIVATE, 1f, 1f).peak, .002f)
+        assertTrue(pool.reflectedLight(frame, CinemaRoom.PRIVATE, 1f, .6f).peak < normal)
+        val white = AmbientLightSample(right = gray(1f), bottom = gray(1f))
+        assertTrue(pool.reflectedLight(white, CinemaRoom.PRIVATE, 1f, 1.6f).peak <= .20f)
+        assertTrue(pool.reflectedLight(white, CinemaRoom.DARK, 1f, 1.6f).peak <= .095f)
+        assertTrue(wall.reflectedLight(white, CinemaRoom.PRIVATE, 1f, 1.6f).peak <= .17f)
+        assertEquals(black, pool.reflectedLight(AmbientLightSample(bottom = gray(.03f)), CinemaRoom.PRIVATE, 1f, 1.6f))
+        val atlas = CinemaFinish.FALLOFF
+        val pixels = atlas.pixels()
+        assertTrue(pixels.map { (it and 255) / 255.0 }.average() > .40)
+        assertTrue(pixels.indices.all { i ->
+            val edge = i % atlas.width == 0 || i % atlas.width == atlas.width - 1 ||
+                i / atlas.width == 0 || i / atlas.width == atlas.height - 1
+            !edge || pixels[i] and 255 == 0
+        })
+    }
+
+    @Test fun peakIsNearTheScreenLipAndClearOfAllSeatCrests() {
+        val apron = CinemaPart.RIGHT_POOL.mesh().vertices.single { it.u == .5f && it.v == .5f }
+        val walls = CinemaPart.RIGHT_SPILL.mesh().vertices.first { it.u == .5f }
+        val seats = listOf(CinemaPart.FRONT_ROW, CinemaPart.BACK_ROW).associateWith { it.mesh().vertices }
+        for (layout in allLayouts()) {
+            val pool = layout.placement(CinemaPart.RIGHT_POOL)
+            val drop = layout.bottom - pool.y - apron.y * pool.height
+            assertTrue(drop in 0.03f..0.17f)
+            val peak = (layout.bottom - drop) / -(pool.z + apron.z * pool.depth)
+            for ((part, vertices) in seats) {
+                val seat = layout.placement(part)
+                assertTrue(vertices.all { (seat.y + it.y) / -(seat.z + it.z) < peak })
+            }
+            if (layout.width >= layout.height) {
+                val pos = layout.placement(CinemaPart.RIGHT_SPILL)
+                val angle = atan2(pos.x + walls.x * pos.width, -pos.z)
+                val screen = atan2(layout.screenX(1f), layout.distance - layout.rise)
+                assertTrue(angle > screen && angle - screen < .04f)
+            }
+        }
+    }
+
+    @Test fun wallAndStageSpillStayOutsideBothEyesAcrossLayouts() {
+        val parts = CinemaPart.entries.filter { it.lightLayer }.associateWith { it.mesh() }
+        for (layout in allLayouts()) {
+            val distance = layout.distance - layout.rise
+            for ((part, mesh) in parts) {
+                val pos = layout.placement(part)
+                for (v in mesh.vertices) {
+                    val x = abs(pos.x + v.x * pos.width)
+                    val y = pos.y + v.y * pos.height
+                    val d = -(pos.z + v.z * pos.depth)
+                    assertTrue(x < 8f && d > 0f)
+                    if (part == CinemaPart.LEFT_SPILL || part == CinemaPart.RIGHT_SPILL) {
+                        assertTrue(y > -5f && y < 7.12f)
+                        for (eye in listOf(-.035f, .035f)) {
+                            assertTrue((x - eye) / d > (layout.screenX(1f) - eye) / distance)
+                        }
+                    } else if (v.y == 0f) {
+                        // The apron follows the curve. Compare its upper edge with
+                        // the actual screen edge along the same ray from each eye.
+                        for (eye in listOf(-.035f, .035f)) {
+                            val slope = (x - eye) / d
+                            var low = 0f
+                            var high = 1f
+                            repeat(14) {
+                                val mid = (low + high) * .5f
+                                val at = (layout.screenX(mid) - eye) / (layout.distance - layout.screenZ(mid))
+                                if (at < slope) low = mid else high = mid
+                            }
+                            assertTrue(y / d < layout.bottom / (layout.distance - layout.screenZ(high)))
+                        }
+                    }
+                }
+            }
+            val regular = layout.placement(CinemaPart.RIGHT_POOL)
+            val reduced = layout.placement(CinemaPart.RIGHT_POOL, reduced = true)
+            assertTrue(reduced.width < regular.width && reduced.height < regular.height)
+            assertTrue(layout.placement(CinemaPart.RIGHT_POOL, CinemaRoom.DARK).height < regular.height)
+        }
     }
 }

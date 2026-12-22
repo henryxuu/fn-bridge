@@ -4,6 +4,8 @@ import android.content.Context
 import android.media.MediaFormat
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
 import androidx.annotation.OptIn
@@ -24,6 +26,7 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.decoder.ffmpeg.FfmpegAudioRenderer
+import androidx.media3.decoder.ffmpeg.StockAudioDecoder
 import androidx.media3.exoplayer.DecoderCounters
 import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -223,7 +226,15 @@ internal class Stereo2D3DPlaybackEngine(
     context: Context,
     private val listener: Stereo2D3DPlaybackListener,
     private val startPaused: Boolean = false,
+    private val forceLegacyAudio: Boolean = false,
+    guardFactory: () -> SurroundGuard = { SurroundGuard() },
+    private val surroundVisit: SurroundVisit = SurroundVisit(guardFactory),
+    private val allowSurroundEffect: Boolean = true,
+    private val cachedAudio: CachedAudioGate? = null,
 ) {
+    private var audioRoute: AudioDecodeRoute? = null
+    fun surroundDiagnostics(): String = audioRoute?.diagnostics() ?: "retries=0 bypass"
+
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
     private val released = AtomicBoolean(false)
@@ -247,6 +258,34 @@ internal class Stereo2D3DPlaybackEngine(
             if (!released.get()) listener.onAmbientLight(sample)
         }
     }
+
+    private var lightOwner: Any? = null
+    private var wantsLight = false
+    private var power: PowerManager? = null
+    private val thermalListener = PowerManager.OnThermalStatusChangedListener { level ->
+        if (!released.get() && rendererStarted.get()) renderer.thermal = level
+    }
+
+    // A late disposal of the previous scene must not turn off the next scene.
+    fun showLight(owner: Any) {
+        lightOwner = owner
+        setAmbientEnabled(true)
+    }
+
+    fun hideLight(owner: Any) {
+        if (owner !== lightOwner) return
+        lightOwner = null
+        setAmbientEnabled(false)
+    }
+
+    fun setAmbientEnabled(enabled: Boolean) {
+        if (released.get()) return
+        wantsLight = enabled
+        if (rendererStarted.get() && !vrFastPathMode) renderer.setAmbientEnabled(enabled)
+    }
+
+    fun ambientDiagnostics(): String =
+        if (rendererStarted.get()) renderer.ambientDiagnostics() else "bypass"
 
     private var exoPlayer: ExoPlayer? = null
     private var preparedNotified = false
@@ -315,6 +354,15 @@ internal class Stereo2D3DPlaybackEngine(
         }
 
         rendererStarted.set(true)
+        if (!vrFastPath) {
+            renderer.playbackSpeed = speed.coerceIn(0.5f, 2f)
+            renderer.setAmbientEnabled(wantsLight)
+            power = runCatching {
+                appContext.getSystemService(PowerManager::class.java)?.also {
+                    it.addThermalStatusListener(thermalListener)
+                }
+            }.getOrNull()
+        }
         renderer.vrClarityStrength = if (vrFastPath) vrClarityStrength.coerceIn(0f, 1.5f) else 0f
         renderer.videoBrightness = brightness.coerceIn(0.25f, 1.60f)
         renderer.nativeStereoContent = nativeStereoContent
@@ -389,9 +437,20 @@ internal class Stereo2D3DPlaybackEngine(
             .setPrioritizeTimeOverSizeThresholds(false)
             .build()
 
+        val route = if (supportsSurroundDecode(forceLegacyAudio, isHls, directSurfaceMode, vrFastPathMode) &&
+            GuardedDtsNative.anyAvailable
+        ) {
+            AudioDecodeRoute(
+                surroundVisit, allowSurroundEffect, GuardedDtsNative.available,
+                GuardedDtsNative.trueHdAvailable, speed.coerceIn(0.5f, 2f), cachedAudio,
+            )
+        } else null
+        audioRoute = route
         val renderersFactory = CinemaRenderersFactory(
+            route = route,
             context = appContext,
             subtitleTimeUs = { subtitleSettings.cueTimeUs(it) },
+            lightSeek = if (!directSurfaceMode && !vrFastPathMode) renderer.lightSeek else null,
             preserveSurfaceFrames = !directSurfaceMode && !vrFastPathMode && !renderer.nativeStereoContent,
             sourceColorTransferHint = sourceColorTransferHint,
             sourceBitDepthHint = sourceBitDepthHint,
@@ -421,6 +480,11 @@ internal class Stereo2D3DPlaybackEngine(
         }
 
         val player = ExoPlayer.Builder(appContext, renderersFactory)
+            .apply {
+                if (route != null && cachedAudio != null && mediaUrl.startsWith("file:")) {
+                    setTrackSelector(CachedAudioTrackSelector(appContext, cachedAudio))
+                }
+            }
             .setLoadControl(loadControl)
             .setMediaSourceFactory(
                 DefaultMediaSourceFactory(dataSourceFactory)
@@ -448,6 +512,21 @@ internal class Stereo2D3DPlaybackEngine(
         // Report the actual selected components, including changes after a decoder fallback.
         player.addAnalyticsListener(object : AnalyticsListener {
             private val audio = PlaybackAudioMonitor { if (!released.get()) listener.onPlaybackAudioChanged(it) }
+
+            override fun onVideoInputFormatChanged(
+                eventTime: AnalyticsListener.EventTime, format: Format, decoderReuseEvaluation: DecoderReuseEvaluation?,
+            ) {
+                if (rendererStarted.get() && !vrFastPathMode) renderer.sourceFps = format.frameRate
+            }
+
+            override fun onAudioUnderrun(
+                eventTime: AnalyticsListener.EventTime, bufferSize: Int, bufferSizeMs: Long, elapsedSinceLastFeedMs: Long,
+            ) {
+                if (released.get() || !player.isPlaying) return
+                val hasRenderer = rendererStarted.get()
+                route?.underrun(SystemClock.elapsedRealtime(), !hasRenderer || !renderer.lightRunning())
+                if (hasRenderer) renderer.onUnderrun()
+            }
 
             override fun onAudioInputFormatChanged(
                 eventTime: AnalyticsListener.EventTime, format: Format, decoderReuseEvaluation: DecoderReuseEvaluation?,
@@ -557,6 +636,7 @@ internal class Stereo2D3DPlaybackEngine(
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (released.get()) return
+                if (rendererStarted.get()) renderer.onPlaying(isPlaying)
                 if (isPlaying) {
                     listener.onStarted()
                 } else if (player.playbackState == Player.STATE_READY) {
@@ -566,6 +646,28 @@ internal class Stereo2D3DPlaybackEngine(
 
             override fun onPlayerError(error: PlaybackException) {
                 if (released.get()) return
+                // An enhancement failure is not evidence of an unplayable file.
+                // Keep the same player, source, overrides, speed and paused intent.
+                // ExoPlayer retains the failing media position in IDLE. Reprepare
+                // without setMediaItem or play(), including when this was a seek.
+                val failedKey = route?.recover(error)
+                if (failedKey != null) {
+                    val selected = player.currentTracks.groups.firstNotNullOfOrNull { group ->
+                        if (group.type != C.TRACK_TYPE_AUDIO) null else (0 until group.length)
+                            .firstOrNull { group.isTrackSelected(it) && group.getTrackFormat(it).streamKey() == failedKey }
+                            ?.let { TrackSelectionOverride(group.mediaTrackGroup, listOf(it)) }
+                    }
+                    // A newer manual override can precede the renderer callback.
+                    // Never replace it with the old failing selection.
+                    val hasOverride = player.trackSelectionParameters.overrides.keys.any { it.type == C.TRACK_TYPE_AUDIO }
+                    if (selected != null && pendingAudioTrack == null && !hasOverride) {
+                        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                            .setOverrideForType(selected).build()
+                    }
+                    Log.w(TAG, "Guarded audio unavailable, retrying selected stream with stock protection")
+                    player.prepare()
+                    return
+                }
                 val info = classifyPlaybackException(error)
                 if (mediaUrl.startsWith("file:") &&
                     info.offlineFailure.reason == OfflinePlaybackFailure.Reason.AUDIO) {
@@ -686,9 +788,7 @@ internal class Stereo2D3DPlaybackEngine(
 
     fun updateNativeStereoLayout(layout: StereoMode) {
         if (!directSurfaceMode && rendererStarted.get()) {
-            renderer.nativeStereoLayout = layout
-            renderer.nativeStereoContent = layout != StereoMode.MONO
-            renderer.requestRedraw()
+            renderer.updateLayout(layout)
         }
     }
 
@@ -896,6 +996,7 @@ internal class Stereo2D3DPlaybackEngine(
             if (!released.get()) {
                 val player = exoPlayer ?: return@post
                 pendingSeekRequest = request
+                if (rendererStarted.get() && player.currentPosition != positionMs) renderer.beginSeek()
                 player.seekTo(positionMs.coerceAtLeast(0L))
                 if (player.playbackState == Player.STATE_READY && pendingSeekRequest == request) {
                     pendingSeekRequest = -1L
@@ -916,6 +1017,8 @@ internal class Stereo2D3DPlaybackEngine(
     fun setPlaybackSpeed(speed: Float) {
         mainHandler.post {
             if (!released.get()) {
+                audioRoute?.speed(speed.coerceIn(0.5f, 2f))
+                if (rendererStarted.get()) renderer.playbackSpeed = speed.coerceIn(0.5f, 2f)
                 exoPlayer?.playbackParameters = PlaybackParameters(speed.coerceIn(0.5f, 2.0f))
             }
         }
@@ -945,6 +1048,8 @@ internal class Stereo2D3DPlaybackEngine(
 
     fun release() {
         if (!released.compareAndSet(false, true)) return
+        runCatching { power?.removeThermalStatusListener(thermalListener) }
+        power = null
         val releaseExo = Runnable {
             runCatching {
                 exoPlayer?.stop()
@@ -982,13 +1087,16 @@ internal class Stereo2D3DPlaybackEngine(
      *    tone-mapping vs GPU BT.2390/ACES tone-mapping with zero double-mapping and zero black dots.
      */
     private class CinemaRenderersFactory(
+        private val route: AudioDecodeRoute?,
         context: Context,
         private val subtitleTimeUs: (Long) -> Long,
+        private val lightSeek: AmbientSeekFence?,
         private val preserveSurfaceFrames: Boolean,
         private val sourceColorTransferHint: String,
         private val sourceBitDepthHint: Int,
         private val onToneMapResolved: (ToneMapMode, String) -> Unit,
     ) : DefaultRenderersFactory(context) {
+        private val output = SurroundPreview.Output()
         init {
             setExtensionRendererMode(EXTENSION_RENDERER_MODE_ON)
             setEnableDecoderFallback(true)
@@ -1052,9 +1160,14 @@ internal class Stereo2D3DPlaybackEngine(
                 context, extensionRendererMode, mediaCodecSelector, enableDecoderFallback,
                 audioSink, eventHandler, eventListener, out,
             )
-            for (i in out.indices) {
-                if (out[i] is FfmpegAudioRenderer) out[i] = DtsCoreRenderer(out[i])
-            }
+            val index = out.indexOfFirst { it is FfmpegAudioRenderer }
+            if (index < 0) return
+            // One FFmpeg slot preserves the original track groups, order and default choice.
+            val original = out[index] as FfmpegAudioRenderer
+            val selected = if (route != null) {
+                GuardedDtsRenderer(eventHandler, eventListener, audioSink, output, StockAudioDecoder(original), route::decoder)
+            } else original
+            out[index] = DtsCoreRenderer(selected, route)
         }
 
         override fun buildAudioSink(
@@ -1062,6 +1175,18 @@ internal class Stereo2D3DPlaybackEngine(
             enableFloatOutput: Boolean,
             enableAudioTrackPlaybackParams: Boolean,
         ): AudioSink = DefaultAudioSink.Builder(context)
+            .apply {
+                if (route != null) setAudioTrackProvider { config, attributes, session ->
+                    val actual = if (route.processing) {
+                        androidx.media3.common.AudioAttributes.Builder()
+                            .setContentType(attributes.contentType).setUsage(attributes.usage)
+                            .setAllowedCapturePolicy(attributes.allowedCapturePolicy).setFlags(attributes.flags)
+                            .setSpatializationBehavior(C.SPATIALIZATION_BEHAVIOR_NEVER).build()
+                    } else attributes
+                    DefaultAudioSink.AudioTrackProvider.DEFAULT.getAudioTrack(config, actual, session)
+                        .also(output::bind)
+                }
+            }
             .setEnableFloatOutput(enableFloatOutput)
             .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
             // The headset's ~320 ms PCM queue can run dry during video decode
@@ -1085,6 +1210,7 @@ internal class Stereo2D3DPlaybackEngine(
             out.add(
                 HdrSafeMediaCodecVideoRenderer(
                     context = context,
+                    lightSeek = lightSeek,
                     preserveSurfaceFrames = preserveSurfaceFrames,
                     codecAdapterFactory = codecAdapterFactory,
                     mediaCodecSelector = mediaCodecSelector,
@@ -1102,6 +1228,7 @@ internal class Stereo2D3DPlaybackEngine(
 
     private class HdrSafeMediaCodecVideoRenderer(
         context: Context,
+        private val lightSeek: AmbientSeekFence?,
         private val preserveSurfaceFrames: Boolean,
         codecAdapterFactory: MediaCodecAdapter.Factory,
         mediaCodecSelector: MediaCodecSelector,
@@ -1122,6 +1249,18 @@ internal class Stereo2D3DPlaybackEngine(
         eventListener,
         DefaultRenderersFactory.MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY,
     ) {
+        override fun onPositionReset(positionUs: Long, joining: Boolean) {
+            super.onPositionReset(positionUs, joining)
+            lightSeek?.codecReset()
+        }
+
+        override fun renderOutputBufferV21(
+            codec: MediaCodecAdapter, index: Int, presentationTimeUs: Long, releaseTimeNs: Long,
+        ) {
+            lightSeek?.releasing(presentationTimeUs, releaseTimeNs)
+            super.renderOutputBufferV21(codec, index, presentationTimeUs, releaseTimeNs)
+        }
+
         private var requestedHardwareSdr = false
         private var inputWasHdr = false
 

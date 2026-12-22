@@ -191,7 +191,7 @@ internal fun MoreSection(
     when (page) {
         MorePage.SETTINGS -> SettingsSection(state, controller, close)
         MorePage.VOLUME -> VolumePopupSection(controller)
-        MorePage.BRIGHTNESS -> BrightnessPopupSection(controller, showAmbientLight = !cinema)
+        MorePage.BRIGHTNESS -> BrightnessPopupSection(controller)
         MorePage.SOURCE -> SourceSection(controller, showTitle = !cinema, close = close)
         MorePage.EPISODES -> EpisodeSection(controller, close)
         null -> {

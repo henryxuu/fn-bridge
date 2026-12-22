@@ -27,9 +27,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.pico.spatial.core.ecs.Entity
 import com.pico.spatial.core.ecs.GroundShadowComponent
-import com.pico.spatial.core.ecs.PointLightComponent
 import com.pico.spatial.core.ecs.SortAsUIElementComponent
-import com.pico.spatial.core.ecs.SpotLightComponent
 import com.pico.spatial.core.ecs.TransformComponent
 import com.pico.spatial.core.ecs.VideoComponent
 import com.pico.spatial.core.ecs.VideoPlayerComponent
@@ -41,7 +39,6 @@ import com.pico.spatial.core.ecs.resource.VideoMaterial
 import com.pico.spatial.core.ecs.video.CypressMediaPlayer
 import com.pico.spatial.core.ecs.video.DisplayMode
 import com.pico.spatial.core.math.Color4
-import com.pico.spatial.core.math.EulerAngles
 import com.pico.spatial.core.math.Vector3
 import com.pico.spatial.ui.foundation.content.SpatialView
 import com.pico.spatial.ui.foundation.geometry.DpOffset3D
@@ -57,7 +54,6 @@ import com.yingqiao.bridge.domain.model.StereoMode
 import com.yingqiao.bridge.domain.model.VideoFormat
 import com.yingqiao.bridge.ui.player.components.PlayerWindowLoading
 import com.yingqiao.bridge.ui.player.components.WindowSubtitles
-import com.yingqiao.bridge.ui.player.stereo2d3d.ScreenLight
 import com.yingqiao.bridge.ui.player.stereo2d3d.Stereo2D3DPlaybackEngine
 import kotlin.math.abs
 import kotlin.math.min
@@ -67,12 +63,7 @@ import kotlinx.coroutines.flow.map
 
 private val MovieCornerRadius = 32.dp
 
-/**
- * Window playback for 2D and native 3D.
- *
- * The system window material stays behind the opaque movie. Light outside its bounds
- * belongs to [WindowLightSpill], independently of subtitle and control visibility.
- */
+/** Window playback keeps the original video, subtitles and system shadow. */
 @Composable
 fun PlayerWindowScreen(onExit: () -> Unit) {
     val model: PlayerWindowViewModel = viewModel(factory = PlayerWindowViewModel.Factory)
@@ -108,17 +99,9 @@ fun PlayerWindowScreen(onExit: () -> Unit) {
         val windowHeightDp = maxHeight
 
         if (shell.hasActiveBackend && shell.error == null) {
-            WindowLightSpill(
-                controller = controller,
-                enabled = shell.ambientLightEnabled,
-                brightness = videoBrightness,
-                width = windowWidthDp,
-                height = windowHeightDp,
-            )
             WindowMovieLayer(windowWidthDp, windowHeightDp) {
                 WindowVideoSurface(
                     controller = controller,
-                    lightBrightness = if (shell.ambientLightEnabled) videoBrightness else 0f,
                     player = shell.player,
                     stereoEngine = shell.stereoEngine,
                     sourceVideoWidth = shell.videoWidth,
@@ -201,7 +184,6 @@ private fun WindowMovieLayer(width: Dp, height: Dp, content: @Composable () -> U
 @Composable
 private fun WindowVideoSurface(
     controller: PlayerController,
-    lightBrightness: Float,
     player: CypressMediaPlayer?,
     stereoEngine: Stereo2D3DPlaybackEngine?,
     sourceVideoWidth: Int,
@@ -223,53 +205,10 @@ private fun WindowVideoSurface(
     val format by videoFlow.collectAsStateWithLifecycle(initialValue = VideoFormat.AUTO)
 
     val videoEntity = remember { Entity() }
-    val ambientPointLightEntity = remember { Entity() }
-    val ambientSpotLightEntity = remember { Entity() }
-
-    val pointLightComp = remember {
-        PointLightComponent(
-            color = Color4(0.35f, 0.45f, 0.65f, 1f),
-            intensity = 0f,
-            attenuationRadius = 7.5f,
-        )
-    }
-    val spotLightComp = remember {
-        SpotLightComponent(
-            color = Color4(0.35f, 0.45f, 0.65f, 1f),
-            intensity = 0f,
-            attenuationRadius = 9.0f,
-            innerAngle = 42f,
-            outerAngle = 78f,
-            castsShadowEnabled = false,
-        )
-    }
     var baseMeshWidth by remember { mutableFloatStateOf(0f) }
     var baseMeshHeight by remember { mutableFloatStateOf(0f) }
     var lastAppliedScaleX by remember { mutableFloatStateOf(1f) }
     var lastAppliedScaleY by remember { mutableFloatStateOf(1f) }
-
-    // These lights can illuminate scene receivers. The shell floor is owned by the OS.
-    LaunchedEffect(controller, lightBrightness) {
-        if (lightBrightness == 0f) {
-            pointLightComp.intensity = 0f
-            spotLightComp.intensity = 0f
-            return@LaunchedEffect
-        }
-        controller.ambientLight.collect { sample ->
-            val left = sample.left
-            val right = sample.right
-            val center = ScreenLight(
-                (left.r + right.r) * 0.5f,
-                (left.g + right.g) * 0.5f,
-                (left.b + right.b) * 0.5f,
-            )
-            pointLightComp.color = Color4(center.r, center.g, center.b, 1f)
-            pointLightComp.intensity = 14_000f * center.opacity(lightBrightness)
-            val floor = sample.bottom
-            spotLightComp.color = Color4(floor.r, floor.g, floor.b, 1f)
-            spotLightComp.intensity = 25_000f * floor.opacity(lightBrightness)
-        }
-    }
 
     val (surfaceW, surfaceH) = computeCinemaSurfaceSize(
         sourceWidth = sourceVideoWidth,
@@ -345,20 +284,6 @@ private fun WindowVideoSurface(
             },
         )
 
-        ambientPointLightEntity.components.set(pointLightComp)
-        ambientPointLightEntity.components.set(
-            TransformComponent().apply {
-                setPosition(Vector3(0f, 0f, 0.24f))
-            },
-        )
-        ambientSpotLightEntity.components.set(spotLightComp)
-        ambientSpotLightEntity.components.set(
-            TransformComponent().apply {
-                setPosition(Vector3(0f, -heightMeter * 0.42f, 0.14f))
-                setQuaternion(EulerAngles(-38f, 180f, 0f).toQuat())
-            },
-        )
-
         baseMeshWidth = widthMeter
         baseMeshHeight = heightMeter
         lastAppliedScaleX = 1f
@@ -391,8 +316,6 @@ private fun WindowVideoSurface(
         if (!updated) return@LaunchedEffect
 
         videoEntity.components[TransformComponent::class.java]?.setScaleVector(Vector3(1f, 1f, 1f))
-        ambientSpotLightEntity.components[TransformComponent::class.java]
-            ?.setPosition(Vector3(0f, -heightMeter * 0.42f, 0.14f))
         baseMeshWidth = widthMeter
         baseMeshHeight = heightMeter
         lastAppliedScaleX = 1f
@@ -402,8 +325,6 @@ private fun WindowVideoSurface(
     DisposableEffect(Unit) {
         onDispose {
             runCatching { videoEntity.destroy() }
-            runCatching { ambientPointLightEntity.destroy() }
-            runCatching { ambientSpotLightEntity.destroy() }
         }
     }
 
@@ -418,8 +339,6 @@ private fun WindowVideoSurface(
                 .depth(0.dp),
             initial = { content, _ ->
                 content.addEntity(videoEntity)
-                content.addEntity(ambientPointLightEntity)
-                content.addEntity(ambientSpotLightEntity)
             },
             update = { _, _ ->
                 if (baseMeshWidth > 0f && baseMeshHeight > 0f) {

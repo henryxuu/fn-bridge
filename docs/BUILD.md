@@ -1,12 +1,27 @@
 # 构建与安装 FN Bridge
 
-源码标签 V1.0.2 对应构建 34，基于 V1.0.1（构建 30）。保留演示片、原生 3D、VR 和 FFmpeg 音频解码。已移除深度模型、推理运行库与 GPU 超分。
+V1.1 开发构建 44 以 [V1.0.2 稳定标签](https://github.com/henryxuu/fn-bridge/tree/V1.0.2)的构建 34 为基础。开发分支默认给 Debug 与未签名 Release 打入相同的[受控解码库](#surround-build)。构建旧标签时以对应版本的说明为准。
 
 ## 环境
 
-准备 JDK 21、Android SDK Platform 35、Android SDK Build-Tools 35.0.0 和 Platform Tools。将 JAVA_HOME 指向 JDK，ANDROID_HOME 指向 Android SDK，或在本地 local.properties 配置 sdk.dir。Windows 下使用 gradlew.bat。
+准备 JDK 21、Android SDK Platform 35、Android SDK Build-Tools 35.0.0 和 Platform Tools。将 JAVA_HOME 指向 JDK，ANDROID_HOME 指向 Android SDK，或在本地 local.properties 配置 sdk.dir。Windows 下使用 gradlew.bat。V1.1 的增强解码构建还需 Python 3.9 或更新版本，以及 Android SDK 中的 NDK r27c（27.2.12479018）。
 
-项目使用 Gradle Wrapper 8.13、Android Gradle Plugin 8.13.2、Kotlin 2.1.20 和 PICO Spatial SDK BOM 6.3.4。首次构建需要访问 Gradle、Google Maven、Maven Central 和项目声明的 PICO 依赖仓库。运行目标为支持 Spatial 应用和 ARM64 的 PICO Space Pro。
+项目使用 Gradle Wrapper 8.13、Android Gradle Plugin 8.13.2、Kotlin 2.1.20 和 PICO Spatial SDK BOM 6.3.4。首次构建需要访问 Gradle、Google Maven、Maven Central 和项目声明的 PICO 依赖仓库。V1.1 默认构建还需从 GitHub 获取指定版本的 FFmpeg 源码包，或按下文指定本地文件。运行目标为支持 Spatial 应用和 ARM64 的 PICO Space Pro。
+
+<a id="development-11"></a>
+
+## 从开发分支构建 V1.1
+
+开发分支会继续更新，复现构建 44 时请核对提交与 [app/build.gradle.kts](../app/build.gradle.kts) 中的 `versionName = "1.1"`、`versionCode = 44`。
+
+```sh
+git clone --branch codex/v1.1 --single-branch https://github.com/henryxuu/fn-bridge.git
+cd fn-bridge
+git rev-parse HEAD
+./fnbridge check
+```
+
+上述命令生成本地构建产物，不运行头显测试。源码包含原演示片《光环之外》，未包含《光环之外·近轨》或专项测试影片。设备用例 `GuardedDtsNativeTest` 中依赖可选合成片的测试在缺少样片时会跳过。
 
 ## 项目内开发入口
 
@@ -23,7 +38,7 @@
 
 仅维护者查询审核时需要 `pico-cli`、可用的中国区发布工具和 `jq`。把创作者后台的数字应用编号单独写入本机 `.vibelab/fnbridge-app-id`。提示 `NOT_LOGGED_IN` 时，可按命令返回的链接在已登录的创作者后台核对作品编号，也可由本人运行 `./fnbridge login` 完成浏览器授权。登录状态由 PICO CLI 与系统钥匙串管理。不要在项目中保存令牌或密码。普通构建无需 PICO 账号。
 
-`check` 使用 `unzip` 检查应用包。若仍含已移除的模型、推理库或超分着色器，或缺少 FFmpeg、演示片、字幕和 GPL 文本中的任意一项，检查会失败。大小按字节输出。
+`check` 使用 `unzip` 检查应用包。若仍含已移除的模型、推理库或超分着色器，或缺少 FFmpeg、演示片、字幕和 GPL 文本中的任意一项，检查会失败。大小按字节输出。两个应用包的 assemble 任务还会核对桥接库及 FFmpeg 二进制内容。
 
 ## 从公开标签构建 V1.0.2
 
@@ -66,3 +81,42 @@ adb -s SERIAL install -r app/build/outputs/apk/debug/app-debug.apk
 ## 进一步阅读
 
 [设备与功能验证](TESTING.md) · [第三方组件与分发](../LICENSING.md)
+
+<a id="surround-build"></a>
+
+## V1.1 影院环绕构建
+
+普通构建直接执行 `./fnbridge check`。构建环境与依赖缓存齐全后用 `./fnbridge check --offline`，只构建 APK 时用 `./fnbridge build --offline`。两种应用包沿用各自包名和签名流程。生成 Release 包不等于完成真机验收或发布。
+
+### 准备工具和依赖
+
+- **编译器**　从 Android SDK 安装 NDK `27.2.12479018`。路径优先级为 `-PfnBridgeNdk=/path/to/ndk`、原本机参数 `-PpreviewNdk`、项目内 `.scratch/ndk`、Android SDK 的 `ndk/27.2.12479018`。Python 命令默认为 `python3`，可通过 `-PfnBridgePython=python` 或解释器绝对路径指定。
+- **FFmpeg 头文件**　首次联网构建自动获取[固定提交的源码包](https://codeload.github.com/FFmpeg/FFmpeg/tar.gz/b67a6631a27e63e1040ef8b484b20b657798b227)到项目内忽略目录 `.scratch/ffmpeg.tar.gz`。离线环境可预先准备该包，或用 `-PfnBridgeFfmpegArchive=/path/to/ffmpeg.tar.gz` 指定。使用显式路径或 `--offline` 时不自动下载。无需安装系统 FFmpeg。
+- **版本核对**　[原生构建脚本](../tools/build_surround.py)验证源码包与 Jellyfin AAR 中 `arm64-v8a/libffmpegJNI.so` 的 SHA-256。[桥接源码](../app/src/main/cpp/guarded_dts.c)校验头文件 ABI，使用对应的解码库链接生成 `libguarded_dts.so`。缺件、版本错误或摘要不符均停止增强构建。升级依赖时按[组件清单](../LICENSING.md)重新核对头文件、接口、帧结构和实际音轨行为。
+
+### 两种构建的对照
+
+| 用途 | 命令 | 成品校验 |
+|---|---|---|
+| V1.1 默认 | `./fnbridge check --offline` | Debug 和 Release 中的桥接库必须与本轮编译产物逐字节一致，FFmpeg 库必须与已校验的 AAR 一致 |
+| 原解码对照 | `./fnbridge check --offline -PfnBridgeSurround=false` | 两个应用包都保留原 FFmpeg 库，不包含增强桥接库。用于复核 V1.0.2 的原有解码路径 |
+
+兼容原参数 `-PfnBridgeDtsPreview=true`，新参数 `fnBridgeSurround` 优先。历史构建 35～41 只有显式启用的 Debug 含试听库，当前构建默认对两个包启用。设置中的「关闭」只切换声音处理，可以保留完整解码开销。对照解码成本时要使用上表的原解码构建。两次构建使用相同输出路径，分别记录构建参数和 APK 校验值，完成对照后重建默认包。
+
+如只需复核应用包，可用 `./fnbridge gradle --offline :app:verifyDebugSurroundApk :app:verifyReleaseSurroundApk`，参数与构建时保持一致。检查通过只能说明库已正确打包。另核实设备上的加载与自检、真实选轨、布局、效果处理、失败回退和 4K 长播。普通客户端不含专项测试工具、私人片源、服务器配置或设备标识。
+
+## V1.1 S1 内部试听构建
+
+此节只适用于历史构建 35～41。原始命令为 `./fnbridge check --offline -PfnBridgeDtsPreview=true`。当时只有 Debug 包含独立的解码桥接，构建 37 起同时提供 DTS 与 TrueHD 试听。新版本采用[默认构建](#surround-build)。
+
+## V1.1 构建 39–40 · 动态光影体验版
+
+保留构建 38 的手势精调和虚拟环绕调试库，沿用上节所述的本机 NDK 和 FFmpeg 源码准备步骤。使用 `./fnbridge check --offline -PfnBridgeDtsPreview=true` 核验资源、单元测试、Lint 和构建产物。只构建安装包时用 `./fnbridge build --offline -PfnBridgeDtsPreview=true`。
+
+在原调试客户端上核对包名、签名和版本后覆盖安装。常规包内不加入片源、服务器信息或专项真机测试工具。构建 39～40 的未签名 Release 不含环绕调试库，当时使用同签名 Debug 联测。窗口在「更多 → 亮度」切换氛围光，影院在「影院调节 → 映光」选择档位。以 `CinemaAmbient` 的取色状态、`FnCinema` 的房间与光层提交、`Cinema4KRenderer` 的真实绑定尺寸分别核验，单一日志不代表佩戴体验通过。
+
+构建 40 起，窗口首次绘制非空光色时，`FnCinema` 输出 `Window light submitted` 和方向、尺寸。复查上沿缺失时，在亮色画面确认 TOP、LEFT、RIGHT 是否都有提交，再佩戴检查系统合成可见性。
+
+## V1.1 构建 41 · 仅两种影院映光
+
+沿用构建 40 的构建和升级方式。窗口「更多 → 亮度」仅保留亮度调节，旧氛围光偏好不再读取。窗口不应出现光层、点光、聚光或光效取色。进入影院后仍从「影院调节 → 映光」选择关闭、柔和或标准。返回窗口时确认 `CinemaAmbient` 停止提交采样，再进影院应按两厅共用档位恢复。

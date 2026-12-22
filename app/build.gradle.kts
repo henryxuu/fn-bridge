@@ -1,8 +1,13 @@
+import com.android.build.api.artifact.SingleArtifact
+import java.util.zip.ZipFile
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.compose.compiler)
 }
+
+val ffmpegDependency = "org.jellyfin.media3:media3-ffmpeg-decoder:1.6.1+1"
 
 android {
     namespace = "com.yingqiao.bridge"
@@ -12,8 +17,8 @@ android {
         applicationId = "com.yingqiao.bridge"
         minSdk = 35
         targetSdk = 35
-        versionCode = 34
-        versionName = "1.0.2"
+        versionCode = 44
+        versionName = "1.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters.add("arm64-v8a") }
@@ -69,7 +74,7 @@ dependencies {
     implementation(libs.androidx.media3.exoplayer)
     implementation(libs.androidx.media3.hls)
     // In-process FFmpeg audio decoder (E-AC-3 / DDP5.1 Atmos / AC-3 / DTS / TrueHD) for lossless 4K Direct Play
-    implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.6.1+1")
+    implementation(ffmpegDependency)
     testImplementation(libs.junit)
     // Real org.json for JVM unit tests: the Android SDK stub throws on every method.
     testImplementation("org.json:json:20240303")
@@ -101,3 +106,91 @@ val verifyBundledLicense by tasks.registering {
     }
 }
 tasks.named("preBuild").configure { dependsOn(verifyBundledLicense) }
+
+// Both build types ship the same decoder. Only explicitly requested control builds
+// omit it. The runtime independently checks whether the current track is eligible.
+val surroundEnabled = providers.gradleProperty("fnBridgeSurround")
+    .orElse(providers.gradleProperty("fnBridgeDtsPreview"))
+    .orElse("true").get().toBooleanStrict()
+val decoderAar = configurations.detachedConfiguration(
+    dependencies.create("$ffmpegDependency@aar"),
+).apply { isTransitive = false }
+val surroundDir = layout.buildDirectory.dir("generated/surround")
+val surroundLib = surroundDir.map { it.file("arm64-v8a/libguarded_dts.so") }
+
+if (surroundEnabled) {
+    val ndkRevision = "27.2.12479018"
+    val localNdk = rootProject.file(".scratch/ndk")
+    val ndk = providers.gradleProperty("fnBridgeNdk").orElse(providers.gradleProperty("previewNdk"))
+        .orNull?.let { rootProject.file(it) }
+        ?: localNdk.takeIf { it.isDirectory }
+        ?: androidComponents.sdkComponents.sdkDirectory.get().dir("ndk/$ndkRevision").asFile
+    val archivePath = providers.gradleProperty("fnBridgeFfmpegArchive").orNull
+    val archive = rootProject.file(archivePath ?: ".scratch/ffmpeg.tar.gz")
+    val script = rootProject.file("tools/build_surround.py")
+    val source = file("src/main/cpp/guarded_dts.c")
+    val python = providers.gradleProperty("fnBridgePython").getOrElse("python3")
+    val offline = gradle.startParameter.isOffline
+    val fetchHeaders = tasks.register<Exec>("fetchSurroundHeaders") {
+        onlyIf { archivePath == null && !offline && !archive.exists() }
+        commandLine(python, script, "--fetch", archive)
+    }
+    val bridge = tasks.register<Exec>("buildSurround") {
+        dependsOn(fetchHeaders)
+        inputs.files(ndk.resolve("source.properties"), archive, script, source, decoderAar)
+        outputs.file(surroundLib)
+        doFirst {
+            check(ndk.resolve("source.properties").isFile) {
+                "Install NDK $ndkRevision or set -PfnBridgeNdk=/path/to/android-ndk-r27c. See docs/BUILD.md."
+            }
+            check(archive.isFile) {
+                "Missing $archive. Build online once or set -PfnBridgeFfmpegArchive=/path/to/ffmpeg.tar.gz. See docs/BUILD.md."
+            }
+            commandLine(python, script, ndk, archive, decoderAar.singleFile, source, surroundLib.get().asFile)
+        }
+    }
+    // Keep both binaries identical to the pair used in the ABI check, regardless
+    // of whether the host also has a different version of llvm-strip installed.
+    android.packaging.jniLibs.keepDebugSymbols.addAll(
+        listOf("**/libguarded_dts.so", "**/libffmpegJNI.so"),
+    )
+    android.sourceSets.getByName("main").jniLibs.srcDir(surroundDir)
+    tasks.matching { it.name == "mergeDebugJniLibFolders" || it.name == "mergeReleaseJniLibFolders" }
+        .configureEach { dependsOn(bridge) }
+}
+
+// Inspect the actual package, including on incremental builds that switch policy.
+androidComponents.onVariants { variant ->
+    val suffix = variant.name.replaceFirstChar { it.uppercase() }
+    val apkDir = variant.artifacts.get(SingleArtifact.APK)
+    val verify = tasks.register("verify${suffix}SurroundApk") {
+        inputs.dir(apkDir)
+        inputs.files(decoderAar)
+        if (surroundEnabled) inputs.file(surroundLib)
+        doLast {
+            val apk = apkDir.get().asFile.listFiles { file -> file.extension == "apk" }?.singleOrNull()
+                ?: error("Expected a single $suffix APK in ${apkDir.get().asFile}")
+            val codecPath = "arm64-v8a/libffmpegJNI.so"
+            val decoder = ZipFile(decoderAar.singleFile).use { aar ->
+                aar.getInputStream(aar.getEntry("jni/$codecPath")).readBytes()
+            }
+            ZipFile(apk).use { zip ->
+                val ffmpeg = checkNotNull(zip.getEntry("lib/$codecPath")) { "$apk is missing $codecPath" }
+                val guarded = zip.getEntry("lib/arm64-v8a/libguarded_dts.so")
+                if (surroundEnabled) {
+                    check(zip.getInputStream(ffmpeg).readBytes().contentEquals(decoder)) {
+                        "Unexpected FFmpeg native library in $apk"
+                    }
+                    check(guarded != null && guarded.size > 0 &&
+                        zip.getInputStream(guarded).readBytes().contentEquals(surroundLib.get().asFile.readBytes())) {
+                        "Missing or stale libguarded_dts.so in $apk"
+                    }
+                } else {
+                    check(guarded == null) { "Control APK unexpectedly contains libguarded_dts.so" }
+                }
+            }
+            logger.lifecycle("${apk.name}: guarded audio = $surroundEnabled")
+        }
+    }
+    tasks.matching { it.name == "assemble$suffix" }.configureEach { dependsOn(verify) }
+}

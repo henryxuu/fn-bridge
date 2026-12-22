@@ -63,30 +63,72 @@ internal class CinemaGeometry {
             }
         }
 
-        fun pool() = CinemaGeometry().apply {
-            grid(1) { u, v -> Vertex(u - .5f, 0f, v - .5f, u, v) }
+        // A thin apron just below the screen. Keep the peak close to the lip, above
+        // the seat crests. The same static mesh flattens when its Z scale is tiny.
+        fun pool(side: Float) = CinemaGeometry().apply {
+            val arc = CinemaLayout(1f, 1f, 1f, 0f, curved = true)
+            grid(16, 2) { u, v ->
+                val t = .5f + .5f * (1.225f * u - .225f)
+                val x = side * arc.screenX(t) / arc.screenX(1f)
+                val z = arc.screenZ(t) / arc.rise
+                val drop = when (v) { 0f -> 1f; .5f -> .115f; else -> 0f }
+                Vertex(x, -drop, z, u, v)
+            }
+        }
+
+        // One draw per side. The two faces share a continuous falloff texture across
+        // the proscenium corner, extending towards the audience along the side wall.
+        fun wallSpill(side: Float) = CinemaGeometry().apply {
+            // The 0.5 UV peak is just outside the projected picture, not at the corner.
+            grid(2) { u, v ->
+                val x = when (u) { 0f -> -1f; .5f -> -.92f; else -> 0f }
+                Vertex(side * x, v - .5f, 0f, min(u, .82f), v)
+            }
+            grid(1) { u, v -> Vertex(0f, v - .5f, u, .82f + .18f * u, v, -side, 0f) }
         }
 
         fun seats(row: Int) = CinemaSeating.bank(near = row == 0)
     }
 }
 
-internal enum class CinemaPart { WALLS, CEILING, BACK_ROW, FRONT_ROW, LEFT_POOL, RIGHT_POOL }
+internal enum class CinemaPart(val lightLayer: Boolean = false) {
+    WALLS, CEILING, BACK_ROW, FRONT_ROW,
+    LEFT_POOL(true), RIGHT_POOL(true), LEFT_SPILL(true), RIGHT_SPILL(true),
+}
 
 internal data class CinemaPlacement(
     val x: Float, val y: Float, val z: Float, val width: Float = 1f, val depth: Float = 1f,
+    val height: Float = 1f,
 )
 
 /** Positions are relative to the captured eye, with negative Z looking into the room. */
-internal fun CinemaLayout.placement(part: CinemaPart): CinemaPlacement {
+internal fun CinemaLayout.placement(
+    part: CinemaPart,
+    room: CinemaRoom = CinemaRoom.PRIVATE,
+    reduced: Boolean = false,
+): CinemaPlacement {
     return when (part) {
         CinemaPart.WALLS, CinemaPart.CEILING -> CinemaPlacement(0f, 0f, -distance)
         CinemaPart.FRONT_ROW, CinemaPart.BACK_ROW ->
             CinemaSeating.placement(this, near = part == CinemaPart.BACK_ROW)
         CinemaPart.LEFT_POOL, CinemaPart.RIGHT_POOL -> {
-            val sign = if (part == CinemaPart.LEFT_POOL) -1f else 1f
-            CinemaPlacement(sign * width * .20f, min(-.4f, bottom - .22f), -distance + 1.32f,
-                min(10f, width * .91f), 3.6f)
+            val span = if (reduced) .85f else 1f
+            val coverage = (if (room == CinemaRoom.DARK) .76f else 1f) * span
+            val extent = min(min(height * .22f, 1.12f), bottom + 4.93f) * coverage
+            CinemaPlacement(0f, bottom - .032f, -distance + .006f,
+                width = screenX(1f) * span, depth = rise.coerceAtLeast(.001f) * span * span, height = extent)
+        }
+        CinemaPart.LEFT_SPILL, CinemaPart.RIGHT_SPILL -> {
+            val side = if (part == CinemaPart.LEFT_SPILL) -1f else 1f
+            // Inset the additive layer from both walls. At 120% curved / front row
+            // the picture can conceal the whole front wall. Start along the side in
+            // that case, outside the projected picture for both eyes.
+            val wallX = 7.98f
+            val edgeSlope = (screenX(1f) + .04f) / (distance - rise)
+            val cornerDistance = min(distance + .53f, (wallX - .18f) / edgeSlope)
+            val front = (wallX - cornerDistance * edgeSlope).coerceIn(.18f, 5.8f)
+            val extent = min(height * 1.22f, 2f * min(center + 4.95f, 7.06f - center))
+            CinemaPlacement(side * wallX, center, -cornerDistance, front, 2.65f, extent)
         }
     }
 }
@@ -96,10 +138,14 @@ internal fun CinemaPart.mesh() = when (this) {
     CinemaPart.CEILING -> CinemaGeometry.ceiling()
     CinemaPart.BACK_ROW -> CinemaGeometry.seats(0)
     CinemaPart.FRONT_ROW -> CinemaGeometry.seats(1)
-    CinemaPart.LEFT_POOL, CinemaPart.RIGHT_POOL -> CinemaGeometry.pool()
+    CinemaPart.LEFT_POOL -> CinemaGeometry.pool(-1f)
+    CinemaPart.RIGHT_POOL -> CinemaGeometry.pool(1f)
+    CinemaPart.LEFT_SPILL -> CinemaGeometry.wallSpill(-1f)
+    CinemaPart.RIGHT_SPILL -> CinemaGeometry.wallSpill(1f)
 }
 
 internal fun CinemaPart.visible(room: CinemaRoom, light: Boolean): Boolean = when (this) {
     CinemaPart.LEFT_POOL, CinemaPart.RIGHT_POOL -> light
+    CinemaPart.LEFT_SPILL, CinemaPart.RIGHT_SPILL -> light && room == CinemaRoom.PRIVATE
     else -> room == CinemaRoom.PRIVATE
 }

@@ -11,6 +11,8 @@ import com.yingqiao.bridge.data.local.ConfigStore
 import com.yingqiao.bridge.data.remote.FntvHttp
 import com.yingqiao.bridge.data.remote.LocalPlaybackProxy
 import com.yingqiao.bridge.data.repository.LocalDemo
+import com.yingqiao.bridge.domain.model.CinemaLight
+import com.yingqiao.bridge.domain.model.CinemaRoom
 import com.yingqiao.bridge.domain.model.VideoFormat
 import com.yingqiao.bridge.platform.AppGraph
 import com.yingqiao.bridge.ui.player.PlayerController
@@ -234,6 +236,35 @@ class PlayerPlaybackRegressionTest {
         }
         main { controller.stop() }
         assertEquals(PlaybackAudioInfo(), state.playbackAudio)
+    }
+
+    @Test fun surroundChoicePersistsAcrossHallsWhileDemoChangesStayTemporary() {
+        startStream()
+        val engine = checkNotNull(controller.stereoEngine)
+        assertTrue(state.virtualSurroundAuto)
+        main {
+            controller.pause(report = false)
+            controller.setCinemaMode(true)
+            controller.setVirtualSurroundAuto(false)
+            controller.configureCinema(state.cinema.copy(room = CinemaRoom.PRIVATE))
+            controller.setCinemaMode(false)
+            controller.setCinemaMode(true)
+        }
+        assertFalse(state.virtualSurroundAuto)
+        assertSame(engine, controller.stereoEngine)
+        assertStaysPaused()
+        main { controller.stop() }
+        assertFalse(ConfigStore(prefs).virtualSurroundAuto)
+        startDemo()
+        assertFalse(state.virtualSurroundAuto)
+        main {
+            controller.setCinemaMode(true)
+            controller.setVirtualSurroundAuto(true)
+        }
+        assertTrue(state.virtualSurroundAuto)
+        assertFalse(ConfigStore(prefs).virtualSurroundAuto)
+        main { controller.stop() }
+        assertFalse(state.virtualSurroundAuto)
     }
 
     @Test fun pausedFramesSurviveSixHostChangesAndCloseSavesPosition() {
@@ -540,13 +571,19 @@ class PlayerPlaybackRegressionTest {
         assertEquals(VideoFormat.SBS_3D, state.effectiveFormat())
     }
 
-    @Test fun legacyColorsCanBeResetWithoutChangingLightOrVolume() {
+    @Test fun resetColorsPreservesBrightnessAndCinemaGradeWithLegacyWindowLightEnabled() {
         val config = ConfigStore(prefs)
         config.setHdrBrightness(0.8f)
         config.setHighNitsClip(2)
         config.setVideoContrast(0.7f)
         config.setVideoSaturation(0.25f)
-        config.setAmbientLightEnabled(false)
+        // Seed a retired key only in this test's isolated ConfigStore.
+        val legacy = ConfigStore::class.java.getDeclaredField("prefs").apply {
+            isAccessible = true
+        }.get(config) as android.content.SharedPreferences
+        legacy.edit().putBoolean("player_ambient_light", true).apply()
+        config.setPlayerBrightness(0.65f)
+        config.setCinemaSettings(config.getCinemaSettings().copy(light = CinemaLight.NORMAL))
         main {
             controller.stop()
             controller = PlayerController(context, media, config, proxy)
@@ -555,14 +592,18 @@ class PlayerPlaybackRegressionTest {
         assertTrue(state.hasCustomColors())
         main { controller.resetColorAdjustments() }
         assertFalse(state.hasCustomColors())
-        assertFalse(state.ambientLightEnabled)
+        assertFalse(state.wantsCinemaLight)
+        assertEquals(0.65f, state.brightness, 0f)
+        assertEquals(CinemaLight.NORMAL, state.cinema.light)
         assertEquals(0f, state.volume)
         val saved = ConfigStore(prefs)
         assertEquals(0.5f, saved.getHdrBrightness())
         assertEquals(0.5f, saved.getVideoContrast())
         assertEquals(0.5f, saved.getVideoSaturation())
         assertEquals(0, saved.getHighNitsClip())
-        assertFalse(saved.getAmbientLightEnabled())
+        assertEquals(0.65f, saved.getPlayerBrightness(), 0f)
+        assertEquals(CinemaLight.NORMAL, saved.getCinemaSettings().light)
+        assertTrue(legacy.getBoolean("player_ambient_light", false))
     }
 
     private fun switchToStereoSource() {

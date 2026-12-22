@@ -115,6 +115,8 @@ data class PlaybackPlan(
     val selectedQualityId: String = PlaybackQualityOption.ORIGINAL_ID,
     val originalFile: com.yingqiao.bridge.domain.model.StreamFileInfo? = null,
     val demo: LocalDemo? = null,
+    // Only the owned, published file checked by OfflineMedia.plan carries this evidence.
+    val completeCacheSourceId: String = "",
 ) : PlaybackResolution {
     val isOffline: Boolean get() = demo != null || target.url.startsWith("file:")
 

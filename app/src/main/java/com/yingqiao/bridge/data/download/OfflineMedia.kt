@@ -165,7 +165,12 @@ internal object OfflineMedia {
         val plan = localPlan(entry, Uri.fromFile(file).toString(), audioId, subId, autoSub) { id ->
             id in entry.sidecarIds && store.sidecars.exists(entry, id)
         }
-        return plan.copy(episodes = episodes, currentIndex = episodes.indexOfFirst { it.guid == key }.coerceAtLeast(0))
+        return plan.copy(
+            episodes = episodes, currentIndex = episodes.indexOfFirst { it.guid == key }.coerceAtLeast(0),
+            // localFileOrNull verified DONE and the actual file length. A metadata-only
+            // localPlan (used for directory checks) does not authorize enhanced decoding.
+            completeCacheSourceId = entry.sourceId.takeIf { entry.bytesDone == entry.bytesTotal }.orEmpty(),
+        )
     }
 
     /** Recheck the same owned file if it disappeared or changed during playback. */

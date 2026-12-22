@@ -68,11 +68,17 @@ internal class Stereo2D3DRenderer(
     private val glThread = HandlerThread("yq-cinema-gl").apply { start() }
     private val glHandler = Handler(glThread.looper)
 
-    // 32x18 RGBA readback for screen ambient light.
-    private val ambientReadBuffer: ByteBuffer =
-        ByteBuffer.allocateDirect(AMBIENT_W * AMBIENT_H * 4).order(ByteOrder.nativeOrder())
-    private val ambientBytes = ByteArray(AMBIENT_W * AMBIENT_H * 4)
-    private val ambientSampler = AmbientLightSampler(AMBIENT_W, AMBIENT_H)
+    val lightSeek = AmbientSeekFence()
+    @Volatile var sourceFps = 0f
+    @Volatile var playbackSpeed = 1f
+    @Volatile var thermal = 0
+    private var lightRequested = false
+    private var validLightFrame = false
+    private val light = AmbientReadback(glHandler, onAmbientLight) { width, height ->
+        // Brightness is applied once by each consumer. Keep the same tone map and look as the movie.
+        drawFlat(toneMapMode, 1f, width, height)
+    }
+
     private var frameCounter = 0
     private var lastVideoFrameMs = 0L
     private var emaFrameIntervalMs = 41.67f
@@ -93,12 +99,6 @@ internal class Stereo2D3DRenderer(
     private var inputSurfaceTexture: SurfaceTexture? = null
     @Volatile var inputSurface: Surface? = null
         private set
-
-    // Tiny framebuffer with asynchronous readback for edge colors.
-    private var ambientFbo = 0
-    private var ambientTex = 0
-    private var ambientPbo = 0
-    private var ambientPboPending = false
 
     // Fullscreen quad VBO + VAO (avoids per-draw client-side vertex pointer uploads).
     private var quadVbo = 0
@@ -212,6 +212,7 @@ internal class Stereo2D3DRenderer(
         videoContrast = contrast.coerceIn(0f, 1f)
         this.highNitsClip = highNitsClip.coerceIn(0, 3)
         requestRedraw()
+        postLight { sampleLight(force = true) }
     }
 
     /** Debug-only: writes the next fully composited output frame to a PNG. */
@@ -241,9 +242,8 @@ internal class Stereo2D3DRenderer(
         glHandler.post {
             try {
                 rebindOutputSurfaceOnGl(surface, width, height)
-                if (surface != null && hasVideoFrame) {
-                    renderCurrentFrame()
-                }
+                if (surface != null && hasVideoFrame) renderCurrentFrame()
+                updateLightTarget()
             } catch (error: Throwable) {
                 Log.e(TAG, "Failed to bind output Surface", error)
             } finally {
@@ -349,7 +349,6 @@ internal class Stereo2D3DRenderer(
         if (vrFastPath) {
             ensureVrClarityProgram()
         } else {
-            initAmbientSampling()
             passthroughProgram = compileProgram(QUAD_VERTEX_SHADER, PASSTHROUGH_FRAGMENT_SHADER)
         }
 
@@ -367,37 +366,6 @@ internal class Stereo2D3DRenderer(
             "EGL3 renderer initialized in ${elapsedMs}ms " +
                 "(vr=$vrFastPath, lowPriority=$lowPriorityGranted, ${GLES30.glGetString(GLES30.GL_VERSION)})",
         )
-    }
-
-    private fun initAmbientSampling() {
-        val id = IntArray(1)
-        GLES30.glGenTextures(1, id, 0)
-        ambientTex = id[0]
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, ambientTex)
-        GLES30.glTexImage2D(
-            GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA8, AMBIENT_W, AMBIENT_H,
-            0, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null,
-        )
-        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
-        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
-        GLES30.glGenFramebuffers(1, id, 0)
-        ambientFbo = id[0]
-        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, ambientFbo)
-        GLES30.glFramebufferTexture2D(
-            GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_TEXTURE_2D, ambientTex, 0,
-        )
-        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
-
-        GLES30.glGenBuffers(1, id, 0)
-        ambientPbo = id[0]
-        GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, ambientPbo)
-        GLES30.glBufferData(
-            GLES30.GL_PIXEL_PACK_BUFFER,
-            AMBIENT_W * AMBIENT_H * 4,
-            null,
-            GLES30.GL_STREAM_READ,
-        )
-        GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0)
     }
 
     private fun initQuadVao() {
@@ -496,74 +464,73 @@ internal class Stereo2D3DRenderer(
                 diagEarlyCount = 0
             }
             renderCurrentFrame()
-            if (!vrFastPath && frameCounter % AMBIENT_SAMPLE_INTERVAL == 0) {
-                stepAmbientLightAsync(toneMapMode)
+            if (!vrFastPath) {
+                validLightFrame = lightSeek.accept(frameTsNs)
+                sampleLight(force = false, now = nowMs)
             }
         } catch (error: Throwable) {
             Log.w(TAG, "Frame render error", error)
         }
     }
 
-    /** Read the previous ambient sample before requesting the next one. */
-    private fun stepAmbientLightAsync(tm: ToneMapMode) {
-        if (ambientPboPending && ambientPbo != 0) {
-            ambientPboPending = false
-            GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, ambientPbo)
-            val mapped = GLES30.glMapBufferRange(
-                GLES30.GL_PIXEL_PACK_BUFFER,
-                0,
-                AMBIENT_W * AMBIENT_H * 4,
-                GLES30.GL_MAP_READ_BIT,
-            ) as? ByteBuffer
-            if (mapped != null) {
-                mapped.rewind()
-                mapped.get(ambientBytes)
-                GLES30.glUnmapBuffer(GLES30.GL_PIXEL_PACK_BUFFER)
-                GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0)
-                processAmbientBytes()
-            } else {
-                GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0)
-            }
+    fun setAmbientEnabled(enabled: Boolean) = postLight {
+        if (lightRequested != enabled) {
+            lightRequested = enabled
+            updateLightTarget()
         }
-
-        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, ambientFbo)
-        GLES30.glViewport(0, 0, AMBIENT_W, AMBIENT_H)
-        GLES30.glUseProgram(passthroughProgram)
-        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
-        GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTextureId)
-        GLES30.glUniform1i(GLES30.glGetUniformLocation(passthroughProgram, "uVideoTex"), 0)
-        GLES30.glUniformMatrix4fv(
-            GLES30.glGetUniformLocation(passthroughProgram, "uStMatrix"),
-            1, false, stMatrix, 0,
-        )
-        GLES30.glUniform1i(GLES30.glGetUniformLocation(passthroughProgram, "uToneMapMode"), tm.uniformValue)
-        GLES30.glUniform1f(GLES30.glGetUniformLocation(passthroughProgram, "uBrightness"), 1.0f)
-        setColorUniforms(passthroughProgram, applyLook = false)
-        drawFullscreenQuad(passthroughProgram)
-
-        if (ambientPbo != 0) {
-            GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, ambientPbo)
-            GLES30.glReadPixels(
-                0, 0, AMBIENT_W, AMBIENT_H,
-                GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, 0,
-            )
-            GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0)
-            ambientPboPending = true
-        } else {
-            ambientReadBuffer.rewind()
-            GLES30.glReadPixels(
-                0, 0, AMBIENT_W, AMBIENT_H,
-                GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, ambientReadBuffer,
-            )
-            ambientReadBuffer.rewind()
-            ambientReadBuffer.get(ambientBytes)
-            processAmbientBytes()
-        }
-        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
     }
 
-    private fun processAmbientBytes() {
-        onAmbientLight(ambientSampler.sample(ambientBytes, nativeStereoLayout))
+    fun ambientDiagnostics(): String = light.diagnostics
+    fun lightRunning(): Boolean = light.running
+
+    fun onPlaying(playing: Boolean) = postLight {
+        light.playback(playing)
+        if (!playing) sampleLight(force = true)
+    }
+
+    fun onUnderrun() = postLight { light.underrun() }
+
+    fun beginSeek() {
+        if (released.get() || vrFastPath) return
+        lightSeek.request()
+        postLight {
+            validLightFrame = false
+            light.invalidate()
+        }
+    }
+
+    fun updateLayout(layout: StereoMode) {
+        if (layout == nativeStereoLayout || released.get()) return
+        nativeStereoContent = layout != StereoMode.MONO
+        nativeStereoLayout = layout
+        glHandler.post {
+            if (released.get()) return@post
+            light.invalidate()
+            if (hasVideoFrame) renderCurrentFrame()
+            sampleLight(force = true)
+        }
+    }
+
+    private fun postLight(block: () -> Unit) {
+        if (!released.get() && !vrFastPath) glHandler.post {
+            if (!released.get() && !vrFastPath) block()
+        }
+    }
+
+    private fun updateLightTarget() {
+        val active = lightRequested && !vrFastPath && outputEglSurface != EGL14.EGL_NO_SURFACE
+        light.enabled(active)
+        if (active) sampleLight(force = true)
+    }
+
+    private fun sampleLight(force: Boolean, now: Long = SystemClock.elapsedRealtime()) {
+        if (!validLightFrame || !lightRequested || lightSeek.pending || vrFastPath ||
+            released.get() || outputEglSurface == EGL14.EGL_NO_SURFACE) return
+        val period = if (sourceFps in 1f..240f) 1000f / (sourceFps * playbackSpeed) else emaFrameIntervalMs
+        val heat = thermal
+        light.frame(nativeStereoLayout, now, period,
+            heat >= android.os.PowerManager.THERMAL_STATUS_MODERATE,
+            heat >= android.os.PowerManager.THERMAL_STATUS_SEVERE, force)
     }
 
     private fun renderCurrentFrame() {
@@ -828,7 +795,11 @@ internal class Stereo2D3DRenderer(
 
     private fun renderFlatOutput(tm: ToneMapMode, brightness: Float) {
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
-        GLES30.glViewport(0, 0, outputWidth, outputHeight)
+        drawFlat(tm, brightness, outputWidth, outputHeight)
+    }
+
+    private fun drawFlat(tm: ToneMapMode, brightness: Float, width: Int, height: Int) {
+        GLES30.glViewport(0, 0, width, height)
         GLES30.glUseProgram(passthroughProgram)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTextureId)
@@ -908,10 +879,10 @@ internal class Stereo2D3DRenderer(
             for (program in intArrayOf(passthroughProgram, vrClarityProgram, subtitleProgram)) {
                 if (program != 0) GLES30.glDeleteProgram(program)
             }
-            val textures = intArrayOf(oesTextureId, ambientTex, subtitleTex, pgsTex)
+            light.close()
+            val textures = intArrayOf(oesTextureId, subtitleTex, pgsTex)
             GLES30.glDeleteTextures(textures.size, textures, 0)
-            GLES30.glDeleteFramebuffers(1, intArrayOf(ambientFbo), 0)
-            GLES30.glDeleteBuffers(2, intArrayOf(ambientPbo, quadVbo), 0)
+            GLES30.glDeleteBuffers(1, intArrayOf(quadVbo), 0)
             GLES30.glDeleteVertexArrays(1, intArrayOf(quadVao), 0)
 
             EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
@@ -938,10 +909,6 @@ internal class Stereo2D3DRenderer(
         private const val EGLEXT_OPENGL_ES3_BIT = 0x0040
         internal const val EGL_CONTEXT_PRIORITY_LEVEL_IMG = 0x3100
         internal const val EGL_CONTEXT_PRIORITY_LOW_IMG = 0x3103
-        private const val AMBIENT_W = 32
-        private const val AMBIENT_H = 18
-        private const val AMBIENT_SAMPLE_INTERVAL = 8
-
         private val QUAD_VERTICES = floatArrayOf(
             -1f, -1f, 0f, 0f,
              1f, -1f, 1f, 0f,

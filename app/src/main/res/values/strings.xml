@@ -134,8 +134,6 @@
     <string name="player_row_subtitle_delay">字幕延时</string>
     <string name="player_switch_auto_skip_intro">自动跳过片头</string>
     <string name="player_switch_video_details">播放信息</string>
-    <string name="player_switch_ambient_light">影片氛围光</string>
-    <string name="player_switch_ambient_light_desc">让窗口周围的光色随画面变化</string>
     <string name="player_brightness_preset_night" formatted="false">夜间 65%</string>
     <string name="player_brightness_preset_standard" formatted="false">标准 100%</string>
     <string name="player_brightness_preset_bright" formatted="false">增亮 130%</string>

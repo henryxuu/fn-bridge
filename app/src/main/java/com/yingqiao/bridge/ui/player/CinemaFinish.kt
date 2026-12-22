@@ -1,5 +1,7 @@
 package com.yingqiao.bridge.ui.player
 
+import com.yingqiao.bridge.domain.model.CinemaRoom
+import com.yingqiao.bridge.ui.player.stereo2d3d.AmbientLightSample
 import com.yingqiao.bridge.ui.player.stereo2d3d.ScreenLight
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -49,7 +51,9 @@ internal enum class CinemaFinish(val width: Int, val height: Int) {
                     upholstery(panel, t, shade, grain)
                 }
                 FALLOFF -> {
-                    val f = 255f * bell(edge) * bell(shade)
+                    // A broad centre with a smooth, black perimeter. Shared by the two
+                    // apron and two wall meshes, whose UVs position the local peaks.
+                    val f = 255f * wash(edge) * wash(shade)
                     rgb(f, f, f)
                 }
             }
@@ -100,6 +104,11 @@ internal enum class CinemaFinish(val width: Int, val height: Int) {
         return k * k
     }
 
+    private fun wash(t: Float): Float {
+        val t2 = t * t
+        return 1f - t2 * t2 * (3f - 2f * t2)
+    }
+
     private fun channel(x: Float) = x.roundToInt().coerceIn(0, 255)
     private fun rgb(r: Float, g: Float, b: Float): Int =
         (255 shl 24) or (channel(r) shl 16) or (channel(g) shl 8) or channel(b)
@@ -109,18 +118,51 @@ internal fun CinemaPart.finish() = when (this) {
     CinemaPart.WALLS -> CinemaFinish.RIBS
     CinemaPart.CEILING -> CinemaFinish.SOFFIT
     CinemaPart.FRONT_ROW, CinemaPart.BACK_ROW -> CinemaFinish.VELVET
-    CinemaPart.LEFT_POOL, CinemaPart.RIGHT_POOL -> CinemaFinish.FALLOFF
+    CinemaPart.LEFT_POOL, CinemaPart.RIGHT_POOL, CinemaPart.LEFT_SPILL, CinemaPart.RIGHT_SPILL -> CinemaFinish.FALLOFF
 }
 
-/** Convert smoothed display RGB to restrained linear light. Avoid a glow during fades to black. */
-internal fun reflectedLight(edge: ScreenLight, base: ScreenLight, gain: Float, brightness: Float): ScreenLight {
-    val mixed = ScreenLight(edge.r * .67f + base.r * .33f, edge.g * .67f + base.g * .33f,
-        edge.b * .67f + base.b * .33f)
-    val intensity = mixed.opacity(brightness) * gain.coerceIn(0f, 1f)
-    if (intensity <= 0f || mixed.peak <= 0f) return ScreenLight()
-    fun channel(v: Float): Float {
-        val linear = v / mixed.peak * intensity
-        return linear * linear
+/** Preserve a local highlight even when the adjacent zone is dark. Never mix across the centre. */
+private fun List<ScreenLight>.pool(first: Int, fallback: ScreenLight): ScreenLight {
+    if (size != 4) return fallback
+    val a = this[first]
+    val b = this[first + 1]
+    fun blend(x: Float, y: Float) = sqrt((x * x + y * y) * .5f)
+    return ScreenLight(blend(a.r, b.r), blend(a.g, b.g), blend(a.b, b.b))
+}
+
+private fun List<ScreenLight>.wall(fallback: ScreenLight): ScreenLight {
+    if (size != 3) return fallback
+    val (a, b, c) = this
+    fun blend(x: Float, y: Float, z: Float) = sqrt(.29f * x * x + .42f * y * y + .29f * z * z)
+    return ScreenLight(blend(a.r, b.r, c.r), blend(a.g, b.g, c.g), blend(a.b, b.b, c.b))
+}
+
+/** Return linear additive material RGB. Apply the grade after conversion to linear light. */
+internal fun CinemaPart.reflectedLight(
+    sample: AmbientLightSample,
+    room: CinemaRoom,
+    gain: Float,
+    brightness: Float,
+): ScreenLight {
+    if (!visible(room, gain > 0f && brightness > 0f)) return ScreenLight()
+    val edge = when (this) {
+        CinemaPart.LEFT_POOL -> sample.bottomZones.pool(0, sample.left)
+        CinemaPart.RIGHT_POOL -> sample.bottomZones.pool(2, sample.right)
+        CinemaPart.LEFT_SPILL -> if (sample.reduced) return ScreenLight() else sample.leftZones.wall(sample.left)
+        CinemaPart.RIGHT_SPILL -> if (sample.reduced) return ScreenLight() else sample.rightZones.wall(sample.right)
+        else -> return ScreenLight()
     }
-    return ScreenLight(channel(mixed.r), channel(mixed.g), channel(mixed.b))
+    // Additive materials need their own exposure. Squaring the window's capped
+    // opacity here used to erase most midtones before the falloff map was applied.
+    val energy = (.58f * edge.luma + .42f * edge.peak - .035f) * brightness
+    if (energy <= 0f || edge.peak <= 0f) return ScreenLight()
+    val square = energy * energy
+    val response = (1.22f * square / (square + .18f * energy + .055f)).coerceAtMost(1f)
+    val limit = when {
+        room == CinemaRoom.DARK -> .095f
+        this == CinemaPart.LEFT_SPILL || this == CinemaPart.RIGHT_SPILL -> .17f
+        else -> .20f
+    }
+    val scale = response * limit * gain.coerceIn(0f, 1f) / (edge.peak * edge.peak)
+    return ScreenLight(edge.r * edge.r * scale, edge.g * edge.g * scale, edge.b * edge.b * scale)
 }

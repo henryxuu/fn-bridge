@@ -37,12 +37,22 @@ import com.yingqiao.bridge.ui.common.channelCountLabel
 import com.yingqiao.bridge.ui.common.formatBitrate
 import com.yingqiao.bridge.ui.common.receivedAudioLabel
 import com.yingqiao.bridge.ui.common.sourceAudioLabel
+import com.yingqiao.bridge.ui.player.stereo2d3d.GuardedDtsNative
+import com.yingqiao.bridge.ui.player.stereo2d3d.SurroundPreview
 import com.yingqiao.bridge.ui.theme.AppColors
 import com.yingqiao.bridge.ui.theme.bridgeSwitchColors
 import kotlinx.coroutines.delay
 
 @Composable
 internal fun SettingsSection(state: PlayerUiState, controller: PlayerController, close: () -> Unit) {
+    if (state.inSurroundCinema && GuardedDtsNative.anyAvailable) {
+        PanelRow("虚拟环绕") {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FormatChip("自动", state.virtualSurroundAuto) { controller.setVirtualSurroundAuto(true) }
+                FormatChip("关闭", !state.virtualSurroundAuto) { controller.setVirtualSurroundAuto(false) }
+            }
+        }
+    }
     FormatDisclosure(state, controller, close)
     if ((state.plan?.skipStartSec ?: 0) > 0) {
         AdvancedSwitchRow(
@@ -165,6 +175,10 @@ internal fun PlaybackDetails(state: PlayerUiState, controller: PlayerController)
         DetailLine("原片音轨", state.selectedSourceAudioLabel().ifBlank { unavailable })
         DetailLine("实际接收", receivedAudioLabel(audio.receivedCodec, audio.receivedChannels).ifBlank { unavailable })
         DetailLine("播放器输出", channelCountLabel(audio.outputChannels).ifBlank { unavailable })
+        if (GuardedDtsNative.anyAvailable) {
+            val status by SurroundPreview.status.collectAsStateWithLifecycle()
+            DetailLine("虚拟环绕", state.surroundStatus(status))
+        }
         if (track != null) {
             DetailLine(
                 stringResource(R.string.player_info_resolution),

@@ -1,5 +1,8 @@
 package com.yingqiao.bridge.ui.player
 
+import kotlin.math.abs
+import kotlin.math.roundToLong
+
 /** Distinguish the viewer's choice from temporary lifecycle interruptions. */
 internal class PlaybackIntent {
     private var requested = false
@@ -50,32 +53,72 @@ internal class PlaybackSeek {
 internal fun useSpatialCaptions(directVr: Boolean, nativeStereo: Boolean, hasGpu: Boolean): Boolean =
     directVr || nativeStereo || !hasGpu
 
-/** The first few dp on the handle absorb pinch jitter. For long movies, small
- * moves give sub-second steps, then blend back to the full timeline. A tap
- * anywhere else on the track still jumps directly to the touched time. */
+/** One pinch owns the timeline until release. The dwell timer measures horizontal
+ * motion only. Once in fine mode, neither the movie length nor a long drag can
+ * accelerate the gesture back to full scale. */
 internal class WindowSeekGesture(
     private val startMs: Long,
     private val durationMs: Long,
     private val widthDp: Float,
     private val downDp: Float,
+    downTimeMs: Long,
+    private val fineSeek: Boolean = true,
 ) {
-    private val startX = startMs.toDouble() / durationMs * widthDp
-    val handle = kotlin.math.abs(downDp - startX) <= 18.0
-
-    fun preview(xDp: Float): Long {
-        val dx = xDp - downDp
-        val distance = kotlin.math.abs(dx).toDouble()
-        val target = if (handle) {
-            if (distance <= 3.0) return startMs
-            val normal = durationMs / widthDp.toDouble()
-            val fine = minOf(normal, 500.0)
-            val t = ((distance - 28.0) / 64.0).coerceIn(0.0, 1.0)
-            val blend = t * t * (3 - 2 * t)
-            val delta = (distance - 3) * fine * (1 - blend) + distance * normal * blend
-            startMs + if (dx < 0) -delta else delta
-        } else {
-            durationMs.toDouble() * (if (distance <= 3.0) downDp else xDp) / widthDp
-        }
-        return kotlin.math.round(target).toLong().coerceIn(0L, durationMs)
+    companion object {
+        const val HANDLE_DP = 64
+        private const val SLOP_DP = 3f
+        private const val HOLD_MS = 300L
+        private const val FINE_MS_PER_DP = 100.0
     }
+
+    private val scale = durationMs.toDouble() / widthDp
+    private val handle = abs(downDp - startMs / scale) <= HANDLE_DP / 2
+    private var anchorDp = downDp
+    private var lastDp = downDp
+    private var steadySinceMs = downTimeMs
+
+    var targetMs = if (handle) startMs else absolute(downDp)
+        private set
+    var fineAnchorMs: Long? = if (fineSeek && handle) startMs else null
+        private set
+
+    private fun absolute(xDp: Float) = (xDp * scale).roundToLong().coerceIn(0L, durationMs)
+
+    fun remainingMs(nowMs: Long): Long? =
+        if (fineSeek && fineAnchorMs == null) (steadySinceMs + HOLD_MS - nowMs).coerceAtLeast(0L) else null
+
+    fun lockIfReady(nowMs: Long) {
+        if (remainingMs(nowMs) == 0L) {
+            anchorDp = lastDp
+            fineAnchorMs = targetMs
+        }
+    }
+
+    fun move(xDp: Float, nowMs: Long) {
+        // The first motion after a still hold can race the timer on a busy UI thread.
+        lockIfReady(nowMs)
+        lastDp = xDp
+        val anchor = fineAnchorMs
+        if (anchor != null) {
+            val delta = xDp - anchorDp
+            targetMs = if (abs(delta) <= SLOP_DP) anchor else
+                (anchor + delta * minOf(scale, FINE_MS_PER_DP)).roundToLong().coerceIn(0L, durationMs)
+        } else if (handle) {
+            targetMs = (startMs + (xDp - downDp) * scale).roundToLong().coerceIn(0L, durationMs)
+        } else {
+            // Compare against the start of the dwell, not the preceding frame.
+            // Slow drags must not lock just because every individual step is small.
+            // Hold the preview steady too: a 2 dp tremor can span half a minute.
+            val edge = (xDp <= 0f && targetMs > 0) || (xDp >= widthDp && targetMs < durationMs)
+            if (edge || abs(xDp - anchorDp) > SLOP_DP) {
+                anchorDp = xDp
+                steadySinceMs = nowMs
+                targetMs = absolute(xDp)
+            }
+        }
+    }
+
+    // Never recompute the target from the lifting finger's coordinates.
+    fun commit(durationNowMs: Long): Long? =
+        targetMs.coerceAtMost(durationNowMs).takeIf { it != startMs }
 }

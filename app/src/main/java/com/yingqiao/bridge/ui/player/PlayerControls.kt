@@ -1,5 +1,6 @@
 package com.yingqiao.bridge.ui.player
 
+import android.os.SystemClock
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -25,7 +26,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -76,11 +76,10 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
-/** * Spatial-first precision seek bar:
+/** Spatial-first precision seek bar:
  * - Single [awaitEachGesture] pipeline: locks immediately on [awaitFirstDown]
  *   with zero horizontal-slop delay and full immunity to VR hand vertical arc.
- * - Reads live `size.width` and latest `durationMs` without restarting gestures
- *   when HLS duration adjusts.
+ * - Freeze the scale during a pinch and clamp to the latest duration if HLS adjusts.
  * - Commits a single clean seek on pointer release so the decoder and loopback
  *   proxy are never flooded mid-drag.
  */
@@ -100,16 +99,16 @@ internal fun PrecisionSeekBar(
     val latestOnCommit by rememberUpdatedState(onSeekCommit)
 
     var isScrubbing by remember { mutableStateOf(false) }
-    var scrubFraction by remember { mutableFloatStateOf(0f) }
     var previewMs by remember { mutableStateOf(0L) }
-    var originMs by remember { mutableStateOf(0L) }
+    var fineAnchorMs by remember { mutableStateOf<Long?>(null) }
 
-    val activeFraction = if (isScrubbing) {
-        scrubFraction
-    } else {
-        (positionMs.toFloat() / latestDuration.toFloat()).coerceIn(0f, 1f)
+    val shownMs = if (isScrubbing) previewMs else positionMs
+    val activeFraction = (shownMs.toFloat() / latestDuration).coerceIn(0f, 1f)
+    val adjustment = fineAnchorMs?.let { anchor ->
+        val seconds = shownMs / 1000 - anchor / 1000
+        val sign = if (seconds > 0) "+" else ""
+        "精调   ${formatPosition(shownMs)}   $sign$seconds 秒"
     }
-
     val trackHeightDp by animateDpAsState(
         targetValue = if (isScrubbing) 6.dp else 4.dp,
         animationSpec = tween(140),
@@ -127,7 +126,7 @@ internal fun PrecisionSeekBar(
             .semantics {
                 contentDescription = "播放进度"
                 progressBarRangeInfo = ProgressBarRangeInfo(activeFraction, 0f..1f)
-                stateDescription = "${formatPosition(if (isScrubbing) previewMs else positionMs)} / ${formatPosition(durationMs)}"
+                stateDescription = adjustment ?: "${formatPosition(shownMs)} / ${formatPosition(durationMs)}"
                 if (enabled) {
                     setProgress { fraction ->
                         if (!fraction.isFinite() || isScrubbing) return@setProgress false
@@ -151,54 +150,49 @@ internal fun PrecisionSeekBar(
                     if (!down.position.x.isFinite()) return@awaitEachGesture
                     down.consume()
                     val insetPx = 18.dp.toPx()
-
-                    fun fractionFor(x: Float): Float {
-                        val usableWidth = (size.width - insetPx * 2f).coerceAtLeast(1f)
-                        return ((x - insetPx) / usableWidth).coerceIn(0f, 1f)
-                    }
-
-                    val initial = fractionFor(down.position.x)
-                    val active = (latestPosition.toFloat() / latestDuration).coerceIn(0f, 1f)
-                    val grabbedHandle = abs(initial - active) * (size.width - 2 * insetPx) <= 18.dp.toPx()
-                    val start = if (grabbedHandle) active else initial
-                    val downX = down.position.x
-                    originMs = latestPosition.coerceIn(0L, latestDuration)
-                    val gesture = if (fineSeek) WindowSeekGesture(
-                        originMs, latestDuration, (size.width - 2 * insetPx).coerceAtLeast(1f) / density,
-                        (downX - insetPx) / density,
-                    ) else null
+                    val gesture = WindowSeekGesture(
+                        latestPosition.coerceIn(0L, latestDuration), latestDuration,
+                        (size.width - 2 * insetPx).coerceAtLeast(1f) / density,
+                        (down.position.x - insetPx) / density, down.uptimeMillis, fineSeek,
+                    )
                     isScrubbing = true
-                    scrubFraction = start
-                    previewMs = gesture?.preview((downX - insetPx) / density) ?: (start * latestDuration).toLong()
+                    fineAnchorMs = gesture.fineAnchorMs
+                    previewMs = gesture.targetMs
                     latestOnPreview(previewMs)
                     var commit: Long? = null
                     try {
                         while (true) {
-                            val event = awaitPointerEvent()
+                            // A motionless pinch may send no events at all. Wake the
+                            // tooltip at the deadline without starting another gesture.
+                            val pending = gesture.remainingMs(SystemClock.uptimeMillis())
+                            val event = when {
+                                pending == null -> awaitPointerEvent()
+                                pending == 0L -> null
+                                else -> withTimeoutOrNull(pending) { awaitPointerEvent() }
+                            }
+                            if (event == null) {
+                                gesture.lockIfReady(SystemClock.uptimeMillis())
+                                fineAnchorMs = gesture.fineAnchorMs
+                                continue
+                            }
                             val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                            if (!change.position.x.isFinite() || change.isConsumed) break
-                            val width = (size.width - insetPx * 2f).coerceAtLeast(1f)
-                            // Pinching the handle should not jump to the edge of the gaze target.
-                            val fraction = if (grabbedHandle) {
-                                (start + (change.position.x - downX) / width).coerceIn(0f, 1f)
-                            } else fractionFor(change.position.x)
-                            val target = gesture?.preview((change.position.x - insetPx) / density)
-                                ?.coerceAtMost(latestDuration) ?: (fraction * latestDuration).toLong()
-                            previewMs = target
-                            scrubFraction = target.toFloat() / latestDuration
+                            if (change.isConsumed || !change.position.x.isFinite()) break
                             change.consume()
                             if (!change.pressed) {
-                                val moved = if (gesture != null) target != originMs
-                                    else !grabbedHandle || abs(change.position.x - downX) > 1.dp.toPx()
-                                if (change.previousPressed && moved) {
-                                    commit = target
-                                }
+                                if (change.previousPressed) commit = gesture.commit(latestDuration)
                                 break
                             }
-                            latestOnPreview(target)
+                            gesture.move((change.position.x - insetPx) / density, change.uptimeMillis)
+                            fineAnchorMs = gesture.fineAnchorMs
+                            val next = gesture.targetMs.coerceAtMost(latestDuration)
+                            if (previewMs != next) {
+                                previewMs = next
+                                latestOnPreview(next)
+                            }
                         }
                     } finally {
                         isScrubbing = false
+                        fineAnchorMs = null
                         latestOnPreview(null)
                     }
                     commit?.let { latestOnCommit(it) }
@@ -213,7 +207,7 @@ internal fun PrecisionSeekBar(
         val thumbX = insetPx + usableWidth * activeFraction
         val trackHeight = with(density) { trackHeightDp.toPx() }
         val thumbRadius = with(density) { thumbRadiusDp.toPx() }
-        val handleSize = 64.dp
+        val handleSize = WindowSeekGesture.HANDLE_DP.dp
         val handleHalfPx = with(density) { handleSize.toPx() } / 2f
 
         Canvas(Modifier.fillMaxSize()) {
@@ -239,10 +233,7 @@ internal fun PrecisionSeekBar(
             // Scrub tooltip only while actively scrubbing; gaze feedback lives
             // exclusively on the handle node below.
             if (isScrubbing) {
-                val delta = (previewMs - originMs) / 1000L
-                val label = if (fineSeek && abs(delta) in 1L..60L) {
-                    formatPosition(previewMs) + "   " + (if (delta > 0) "+" else "") + delta + " 秒"
-                } else formatPosition(previewMs)
+                val label = adjustment ?: formatPosition(previewMs)
                 val textPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
                     color = android.graphics.Color.WHITE
                     textSize = 14f * density.density
@@ -259,7 +250,7 @@ internal fun PrecisionSeekBar(
                 val boxH = textPaint.textSize + padV * 2f
                 val margin = minOf(insetPx + boxW / 2f, size.width / 2f)
                 val boxCenterX = thumbX.coerceIn(margin, size.width - margin)
-                val boxBottom = centerY - thumbRadius - 5.dp.toPx()
+                val boxBottom = maxOf(boxH, centerY - thumbRadius - 5.dp.toPx())
                 drawRoundRect(
                     color = AppColors.glassStrong,
                     topLeft = Offset(boxCenterX - boxW / 2f, boxBottom - boxH),
@@ -443,7 +434,7 @@ internal fun PrecisionSlider(
 }
 
 @Composable
-internal fun BrightnessPopupSection(controller: PlayerController, showAmbientLight: Boolean) {
+internal fun BrightnessPopupSection(controller: PlayerController) {
     val state by controller.state.collectAsStateWithLifecycle()
     val maxBrightness = if (state.supportsVideoEffects) 1.60f else 1f
     val brightness = state.brightness.coerceAtMost(maxBrightness)
@@ -505,14 +496,6 @@ internal fun BrightnessPopupSection(controller: PlayerController, showAmbientLig
                 Text(presetLabel, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
             }
         }
-    }
-    if (showAmbientLight && state.supportsVideoEffects) {
-        AdvancedSwitchRow(
-            title = stringResource(R.string.player_switch_ambient_light),
-            description = stringResource(R.string.player_switch_ambient_light_desc),
-            checked = state.ambientLightEnabled,
-            onCheckedChange = controller::setAmbientLightEnabled,
-        )
     }
 }
 

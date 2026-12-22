@@ -45,6 +45,9 @@ import com.yingqiao.bridge.ui.player.stereo2d3d.OfflinePlaybackFailure
 import com.yingqiao.bridge.ui.player.stereo2d3d.PlaybackErrorKind
 import com.yingqiao.bridge.ui.player.stereo2d3d.Stereo2D3DPlaybackEngine
 import com.yingqiao.bridge.ui.player.stereo2d3d.Stereo2D3DPlaybackListener
+import com.yingqiao.bridge.ui.player.stereo2d3d.SurroundPreview
+import com.yingqiao.bridge.ui.player.stereo2d3d.CachedAudioGate
+import com.yingqiao.bridge.ui.player.stereo2d3d.SurroundVisit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
 import kotlinx.coroutines.CoroutineScope
@@ -98,7 +101,6 @@ data class PlayerUiState(
     val playing: Boolean = false,
     val volume: Float = 0.7f,
     val brightness: Float = 1.0f,
-    val ambientLightEnabled: Boolean = true,
     val hdrBrightness: Float = 0.5f,
     val videoSaturation: Float = 0.5f,
     val videoContrast: Float = 0.5f,
@@ -129,6 +131,7 @@ data class PlayerUiState(
     val vrHudPosition: VrHudPosition = VrHudPosition.Home,
     val cinemaMode: Boolean = false,
     val cinema: CinemaSettings = CinemaSettings(),
+    val virtualSurroundAuto: Boolean = true,
     val recenterRequest: Int = 0,
     val autoSkip: Boolean = true,
     val colorPipelineLabel: String = "",
@@ -152,6 +155,10 @@ data class PlayerUiState(
     /** Direct surfaces bypass color processing and light sampling. */
     internal val supportsVideoEffects: Boolean
         get() = plan != null && usesCinemaEngine && !effectiveFormat().isImmersive
+
+    // A closing Stage may remain attached briefly after returning to the window.
+    internal val wantsCinemaLight: Boolean
+        get() = cinemaMode && supportsVideoEffects && cinema.light.gain > 0f
 
     /** True when playback runs on our Media3 ExoPlayer engine (flat GPU cinema OR zero-copy 8K VR). */
     val usesCinemaEngine: Boolean
@@ -217,13 +224,13 @@ class PlayerController internal constructor(
     private fun buildPersistedState(): PlayerUiState = PlayerUiState(
         volume = configStore.getPlayerVolume(),
         brightness = configStore.getPlayerBrightness(),
-        ambientLightEnabled = configStore.getAmbientLightEnabled(),
         hdrBrightness = configStore.getHdrBrightness(),
         videoSaturation = configStore.getVideoSaturation(),
         videoContrast = configStore.getVideoContrast(),
         highNitsClip = configStore.getHighNitsClip(),
         subtitleSettings = configStore.getSubtitleSettings(),
         cinema = configStore.getCinemaSettings(),
+        virtualSurroundAuto = configStore.virtualSurroundAuto,
         vrFov = configStore.getVrFov(),
         vrScreenDistance = configStore.getVrScreenDistance(),
         vrHudPosition = configStore.getVrHudPosition(),
@@ -286,6 +293,9 @@ class PlayerController internal constructor(
     private var subtitleLoadJob: Job? = null
     private var staticSubtitleCues: List<SubtitleCue> = emptyList()
     private var audioDecoderIds = emptyMap<String, String>()
+    private var surroundLayout: String? = null
+    // Same movie/track recovery survives surface and decoder recreation, never another visit.
+    private val surroundVisits = mutableMapOf<Pair<String, String>, SurroundVisit>()
     private var embeddedSubtitleActive = false
     private var subtitleGeneration = 0
     private val seek = PlaybackSeek()
@@ -422,6 +432,7 @@ class PlayerController internal constructor(
         val initialSec = if (replacing) (previousMs / 1000L).toInt() else startPositionSec
         playback.open(replacing)
         if (!replacing) {
+            surroundVisits.clear()
             previewingOffline = previewOffline && AppGraph.debugBuild && itemGuid.startsWith(OfflineMedia.PREFIX)
             if (previewingOffline) playback.pause()
         }
@@ -612,6 +623,7 @@ class PlayerController internal constructor(
                     videoHeight = initialHeight,
                     backendGeneration = currentGeneration,
                 )
+                syncSurround()
                 startPolling(currentGeneration)
                 // Folder pagination is cancellable and never delays the first frame.
                 if (!plan.isOffline) episodeJob = scope.launch directory@{
@@ -661,12 +673,14 @@ class PlayerController internal constructor(
     @Synchronized
     private fun attachSurface(surfaceId: String, owner: Any) {
         attachedSurfaces.attach(surfaceId, owner)
+        if (surfaceId == "stage") syncSurround()
         maybeStart()
     }
 
     @Synchronized
     fun detachSurface(surfaceId: String) {
         attachedSurfaces.remove(surfaceId)
+        if (surfaceId == "stage") syncSurround()
     }
 
     @Synchronized
@@ -823,11 +837,6 @@ class PlayerController internal constructor(
         _state.value = _state.value.copy(brightness = value)
     }
 
-    fun setAmbientLightEnabled(enabled: Boolean) {
-        configStore.setAmbientLightEnabled(enabled)
-        _state.value = _state.value.copy(ambientLightEnabled = enabled)
-    }
-
     fun setHdrBrightness(value: Float) {
         val v = value.coerceIn(0f, 1f)
         configStore.setHdrBrightness(v)
@@ -945,6 +954,23 @@ class PlayerController internal constructor(
 
     fun setCinemaMode(enabled: Boolean) {
         _state.value = _state.value.withCinemaMode(enabled)
+        syncSurround()
+    }
+
+    internal fun setVirtualSurroundAuto(enabled: Boolean) {
+        val current = _state.value
+        if (!current.inSurroundCinema || current.virtualSurroundAuto == enabled) return
+        if (current.plan?.demo == null) configStore.virtualSurroundAuto = enabled
+        _state.value = current.copy(virtualSurroundAuto = enabled)
+        syncSurround()
+    }
+
+    // Keep the confirmed track while moving between a window and either cinema. A new
+    // stream, backend or selection must supply fresh evidence via onAudioTracksDiscovered.
+    private fun syncSurround(layout: String? = surroundLayout) {
+        surroundLayout = layout
+        val current = _state.value
+        SurroundPreview.setPresentation(current.inSurroundCinema && hasStageSurface(), current.virtualSurroundAuto, layout)
     }
 
     fun configureCinema(settings: CinemaSettings) {
@@ -1122,6 +1148,7 @@ class PlayerController internal constructor(
             // onTracksChanged confirms the selection. Never check a row just because
             // an override was requested: the decoder may retain the prior stream.
             _state.value = _state.value.copy(panel = PlayerPanel.CONTROLS)
+            syncSurround(null)
             stereoEngine?.selectAudioTrack(index, local)
             return
         }
@@ -1196,6 +1223,7 @@ class PlayerController internal constructor(
     }
 
     fun stop() {
+        surroundVisits.clear()
         playback.reset()
         reportProgress(force = true)
         previewingOffline = false
@@ -1293,9 +1321,16 @@ class PlayerController internal constructor(
         val isHls = plan.target.isHlsStream
         val track = plan.videoTracks.getOrNull(plan.sourceIndex)
         val startPaused = !playback.shouldPlay
+        val file = track?.mediaGuid?.takeIf { it.isNotBlank() }
+            ?: plan.playInfo.mediaGuid.ifBlank { "source-${plan.sourceIndex}" }
+        val surround = plan.surroundPathVerified()
         val engine = Stereo2D3DPlaybackEngine(
             context = appContext,
             startPaused = startPaused,
+            forceLegacyAudio = !surround,
+            allowSurroundEffect = surround,
+            cachedAudio = if (surround && plan.isOffline) CachedAudioGate(plan) else null,
+            surroundVisit = surroundVisits.getOrPut(plan.itemGuid to file) { SurroundVisit() },
             listener = object : Stereo2D3DPlaybackListener {
                 override fun onPrepared(durationMs: Long, videoWidth: Int, videoHeight: Int) {
                     scope.launch {
@@ -1490,6 +1525,8 @@ class PlayerController internal constructor(
                         val visible = playableAudioTracks(currentPlan.audioTracks, tracks)
                         val active = visible.getOrNull(selectedIndex) ?: return@launch
                         audioDecoderIds = visible.indices.associate { visible[it].guid to tracks[it].guid }
+                        if (_state.value.selectedAudioGuid != active.guid) syncSurround(null)
+                        syncSurround(currentPlan.confirmedSurroundLayout(tracks, selectedIndex, active.guid))
                         if (_state.value.audioTracks != visible || _state.value.selectedAudioGuid != active.guid) {
                             _state.value = _state.value.copy(audioTracks = visible, selectedAudioGuid = active.guid)
                         }
@@ -1545,6 +1582,7 @@ class PlayerController internal constructor(
         clearPriority()
         val nextGen = ++generation
         directRoute = null
+        syncSurround(null)
         _state.value = _state.value.clearDecoderInfo().copy(colorPipelineLabel = "")
         val isHls = plan.target.isHlsStream
         if (!useCinemaEngine) {
@@ -1761,6 +1799,7 @@ class PlayerController internal constructor(
     private fun handleCinemaError(currentGeneration: Int, error: PlaybackErrorInfo) {
         scope.launch {
             if (currentGeneration != generation) return@launch
+            syncSurround(null)
             Log.e(
                 TAG,
                 "Cinema4K engine error: ${error.message} (kind=${error.kind}, http=${error.httpStatusCode})",
@@ -1877,6 +1916,8 @@ class PlayerController internal constructor(
         if (!current.canRetryAudio || current.phase != PlayerPhase.ERROR || current.plan?.isOffline != true) return
         val engine = stereoEngine ?: return
         seek.reset()
+        // An alternative local track must establish its own layout after the retry.
+        syncSurround(null)
         _state.value = current.copy(phase = PlayerPhase.PREPARED, error = null, canRetryAudio = false)
         try {
             engine.retryAudio(_progress.value.positionMs, playback.shouldPlay)
@@ -2392,6 +2433,7 @@ class PlayerController internal constructor(
             _state.value = _state.value.clearDecoderInfo().copy(
                 phase = PlayerPhase.IDLE,
                 plan = null,
+                virtualSurroundAuto = configStore.virtualSurroundAuto,
                 playing = false,
                 subtitleText = "",
                 endedWithNext = false,
@@ -2401,6 +2443,7 @@ class PlayerController internal constructor(
                 locked = false,
             )
         }
+        syncSurround(null)
     }
 
     private fun releasePlayer() {

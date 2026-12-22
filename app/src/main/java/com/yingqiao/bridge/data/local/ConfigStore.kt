@@ -3,6 +3,7 @@ package com.yingqiao.bridge.data.local
 import android.content.Context
 import android.content.SharedPreferences
 import android.util.Log
+import androidx.core.content.edit
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import com.yingqiao.bridge.domain.model.AccountConfig
@@ -177,11 +178,9 @@ class ConfigStore(context: Context) {
         prefs.edit().putFloat(KEY_BRIGHTNESS, value.coerceIn(0.25f, 1.60f)).apply()
     }
 
-    fun getAmbientLightEnabled(): Boolean = prefs.getBoolean(KEY_AMBIENT_LIGHT, true)
-
-    fun setAmbientLightEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_AMBIENT_LIGHT, enabled).apply()
-    }
+    internal var virtualSurroundAuto: Boolean
+        get() = prefs.getBoolean(KEY_VIRTUAL_SURROUND_AUTO, true)
+        set(value) { prefs.edit { putBoolean(KEY_VIRTUAL_SURROUND_AUTO, value) } }
 
     fun getHdrBrightness(): Float =
         prefs.getFloat(KEY_HDR_BRIGHTNESS, 0.5f).coerceIn(0f, 1f)
@@ -321,7 +320,7 @@ class ConfigStore(context: Context) {
         private const val KEY_HISTORY = "login_history_v1"
         private const val KEY_VOLUME = "player_volume"
         private const val KEY_BRIGHTNESS = "player_brightness"
-        private const val KEY_AMBIENT_LIGHT = "player_ambient_light"
+        private const val KEY_VIRTUAL_SURROUND_AUTO = "player_virtual_surround_auto"
         private const val KEY_HDR_BRIGHTNESS = "player_hdr_brightness"
         private const val KEY_VIDEO_SATURATION = "player_video_saturation"
         private const val KEY_VIDEO_CONTRAST = "player_video_contrast"

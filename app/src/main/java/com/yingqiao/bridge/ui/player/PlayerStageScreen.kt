@@ -522,7 +522,8 @@ private fun PlayerScene(state: PlayerUiState, controller: PlayerController, onCl
         videoEntity.components[TransformComponent::class.java]?.let { placeScreen(it) }
     }
     val request = cinema?.requested
-    val illuminate = state.cinema.light.gain > 0f && stereoEngine?.directSurfaceMode == false
+    val illuminate = state.wantsCinemaLight && stereoEngine?.directSurfaceMode == false
+    AmbientSurface(stereoEngine, ready && illuminate && cinema?.lightAvailable == true)
     // One effect per target. Publishing the result must not start the same switch twice.
     val targetRoom = request ?: cinema?.displayed
     LaunchedEffect(ready, layout, targetRoom, illuminate) {

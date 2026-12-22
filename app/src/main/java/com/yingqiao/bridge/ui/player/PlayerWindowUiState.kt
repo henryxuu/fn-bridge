@@ -10,7 +10,6 @@ internal data class PlayerWindowUiState(
     val player: CypressMediaPlayer? = null,
     val stereoEngine: Stereo2D3DPlaybackEngine? = null,
     val nativeStereoContent: Boolean = false,
-    val ambientLightEnabled: Boolean = false,
     val planKey: String? = null,
     val backendGeneration: Int = 0,
     val videoWidth: Int = 0,
@@ -35,8 +34,6 @@ internal fun PlayerUiState.windowState(
         player = if (windowOwned) backend else null,
         stereoEngine = if (windowOwned) engine else null,
         nativeStereoContent = effectiveFormat().stereo != StereoMode.MONO,
-        ambientLightEnabled = windowOwned && ambientLightEnabled &&
-            engine?.directSurfaceMode == false,
         planKey = plan?.let { "${it.itemGuid}:${it.sourceIndex}:${it.target.url}" },
         backendGeneration = backendGeneration,
         videoWidth = videoWidth,

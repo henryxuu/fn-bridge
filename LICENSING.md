@@ -24,6 +24,10 @@ V1.0 随附下列超分辨率着色器。V1.0.1 已移除相关实现和着色�
 git clone --recurse-submodules --branch v1.6.1+1 https://github.com/jellyfin/jellyfin-androidx-media.git
 ```
 
+## V1.1 原生音频桥接
+
+[guarded_dts.c](app/src/main/cpp/guarded_dts.c) 与 [build_surround.py](tools/build_surround.py) 随本项目源码提供。默认构建使用上述 FFmpeg 固定提交的头文件，链接 Jellyfin AAR 内的 arm64 库，生成 `libguarded_dts.so`。使用的源码归档、工具版本、校验步骤及原解码对照构建见[构建说明](docs/BUILD.md#surround-build)。准备分发材料时保留对应版本的桥接源码、构建脚本、上游源码和构建参数。
+
 ## 再分发
 
 若另行分发编译包，请核对各组件的适用条款，保留声明并提供与该构建匹配的应用及适用组件源码、子模块和构建资料，参阅 [GPLv3 第 6 条](https://www.gnu.org/licenses/gpl-3.0.html#section6)。请勿使用会变化的默认分支代替固定的版本标识。

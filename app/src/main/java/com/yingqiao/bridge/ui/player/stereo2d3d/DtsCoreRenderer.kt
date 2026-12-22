@@ -22,7 +22,11 @@ import java.nio.ByteOrder
  * keeps its initial format. Decode the consistent core before any PCM conversion.
  */
 @OptIn(UnstableApi::class)
-internal class DtsCoreRenderer(renderer: Renderer) : ForwardingRenderer(renderer) {
+internal class DtsCoreRenderer(
+    renderer: Renderer,
+    private val route: AudioDecodeRoute? = null,
+) : ForwardingRenderer(renderer) {
+
     override fun enable(
         configuration: RendererConfiguration,
         formats: Array<out Format>,
@@ -53,11 +57,11 @@ internal class DtsCoreRenderer(renderer: Renderer) : ForwardingRenderer(renderer
     }
 
     private fun wrap(formats: Array<out Format>, stream: SampleStream): SampleStream =
-        if (formats.any { it.sampleMimeType == MimeTypes.AUDIO_DTS }) DtsCoreStream(stream) else stream
+        if (formats.any { it.sampleMimeType == MimeTypes.AUDIO_DTS }) DtsCoreStream(stream, route) else stream
 }
 
 @OptIn(UnstableApi::class)
-internal class DtsCoreStream(val upstream: SampleStream) : SampleStream by upstream {
+internal class DtsCoreStream(val upstream: SampleStream, private val route: AudioDecodeRoute? = null) : SampleStream by upstream {
     private val header = ByteArray(10)
     private var isDts = false
 
@@ -65,7 +69,9 @@ internal class DtsCoreStream(val upstream: SampleStream) : SampleStream by upstr
         val start = buffer.data?.position() ?: 0
         val result = upstream.readData(holder, buffer, flags)
         if (result == C.RESULT_FORMAT_READ) {
-            isDts = holder.format?.sampleMimeType == MimeTypes.AUDIO_DTS
+            val format = holder.format
+            isDts = format != null && format.sampleMimeType == MimeTypes.AUDIO_DTS &&
+                route?.admits(format) != true
         } else if (result == C.RESULT_BUFFER_READ && isDts && !buffer.isEndOfStream &&
             !buffer.isEncrypted && flags and SampleStream.FLAG_OMIT_SAMPLE_DATA == 0
         ) {
