@@ -1,4 +1,5 @@
 import com.android.build.api.artifact.SingleArtifact
+import java.security.MessageDigest
 import java.util.zip.ZipFile
 
 plugins {
@@ -115,38 +116,71 @@ val surroundEnabled = providers.gradleProperty("fnBridgeSurround")
 val decoderAar = configurations.detachedConfiguration(
     dependencies.create("$ffmpegDependency@aar"),
 ).apply { isTransitive = false }
-val surroundDir = layout.buildDirectory.dir("generated/surround")
-val surroundLib = surroundDir.map { it.file("arm64-v8a/libguarded_dts.so") }
+// Vibe Lab builds from a checkout without a Python/NDK bootstrap step.
+// Keep the bundled input out of src/main so control builds cannot pick it up.
+val rebuildSurround = providers.gradleProperty("fnBridgeRebuildSurround")
+    .orElse("false").get().toBooleanStrict()
+val surroundDir = if (rebuildSurround) layout.buildDirectory.dir("generated/surround").get()
+    else layout.projectDirectory.dir("src/surround/jniLibs")
+val surroundLib = surroundDir.file("arm64-v8a/libguarded_dts.so")
+
+fun ByteArray.sha256() = MessageDigest.getInstance("SHA-256").digest(this)
+    .joinToString("") { "%02x".format(it) }
 
 if (surroundEnabled) {
-    val ndkRevision = "27.2.12479018"
-    val localNdk = rootProject.file(".scratch/ndk")
-    val ndk = providers.gradleProperty("fnBridgeNdk").orElse(providers.gradleProperty("previewNdk"))
-        .orNull?.let { rootProject.file(it) }
-        ?: localNdk.takeIf { it.isDirectory }
-        ?: androidComponents.sdkComponents.sdkDirectory.get().dir("ndk/$ndkRevision").asFile
-    val archivePath = providers.gradleProperty("fnBridgeFfmpegArchive").orNull
-    val archive = rootProject.file(archivePath ?: ".scratch/ffmpeg.tar.gz")
     val script = rootProject.file("tools/build_surround.py")
     val source = file("src/main/cpp/guarded_dts.c")
-    val python = providers.gradleProperty("fnBridgePython").getOrElse("python3")
-    val offline = gradle.startParameter.isOffline
-    val fetchHeaders = tasks.register<Exec>("fetchSurroundHeaders") {
-        onlyIf { archivePath == null && !offline && !archive.exists() }
-        commandLine(python, script, "--fetch", archive)
-    }
-    val bridge = tasks.register<Exec>("buildSurround") {
-        dependsOn(fetchHeaders)
-        inputs.files(ndk.resolve("source.properties"), archive, script, source, decoderAar)
-        outputs.file(surroundLib)
-        doFirst {
-            check(ndk.resolve("source.properties").isFile) {
-                "Install NDK $ndkRevision or set -PfnBridgeNdk=/path/to/android-ndk-r27c. See docs/BUILD.md."
+    val bridge = if (rebuildSurround) {
+        val ndkRevision = "27.2.12479018"
+        val localNdk = rootProject.file(".scratch/ndk")
+        val ndk = providers.gradleProperty("fnBridgeNdk").orElse(providers.gradleProperty("previewNdk"))
+            .orNull?.let { rootProject.file(it) }
+            ?: localNdk.takeIf { it.isDirectory }
+            ?: androidComponents.sdkComponents.sdkDirectory.get().dir("ndk/$ndkRevision").asFile
+        val archivePath = providers.gradleProperty("fnBridgeFfmpegArchive").orNull
+        val archive = rootProject.file(archivePath ?: ".scratch/ffmpeg.tar.gz")
+        val python = providers.gradleProperty("fnBridgePython").getOrElse("python3")
+        val offline = gradle.startParameter.isOffline
+        val fetchHeaders = tasks.register<Exec>("fetchSurroundHeaders") {
+            onlyIf { archivePath == null && !offline && !archive.exists() }
+            commandLine(python, script, "--fetch", archive)
+        }
+        tasks.register<Exec>("buildSurround") {
+            dependsOn(fetchHeaders)
+            inputs.files(ndk.resolve("source.properties"), archive, script, source, decoderAar)
+            outputs.file(surroundLib)
+            doFirst {
+                check(ndk.resolve("source.properties").isFile) {
+                    "Install NDK $ndkRevision or set -PfnBridgeNdk=/path/to/android-ndk-r27c. See docs/BUILD.md."
+                }
+                check(archive.isFile) {
+                    "Missing $archive. Build online once or set -PfnBridgeFfmpegArchive=/path/to/ffmpeg.tar.gz. See docs/BUILD.md."
+                }
+                commandLine(python, script, ndk, archive, decoderAar.singleFile, source, surroundLib.asFile)
             }
-            check(archive.isFile) {
-                "Missing $archive. Build online once or set -PfnBridgeFfmpegArchive=/path/to/ffmpeg.tar.gz. See docs/BUILD.md."
+        }
+    } else {
+        tasks.register("verifyBundledSurround") {
+            val pinned = mapOf(
+                surroundLib.asFile to "d1155b39f28805211a96dbaa682f5e346e528720073de6b565c14ed0a4917f75",
+                source to "7863c5c88adf76ccf7ab14256af5d4abb7bc259a8e9958e59d815b85b1842e5b",
+                script to "2a679b474962237e8e5de57aeacf50e0b6229881a83e798e0d1a705cd1c2aae0",
+            )
+            inputs.files(pinned.keys, decoderAar)
+            doLast {
+                pinned.forEach { (file, expected) ->
+                    check(file.readBytes().sha256() == expected) {
+                        "Unexpected ${file.name}. Rebuild and verify the bridge as described in docs/BUILD.md."
+                    }
+                }
+                ZipFile(decoderAar.singleFile).use { aar ->
+                    val jni = checkNotNull(aar.getEntry("jni/arm64-v8a/libffmpegJNI.so"))
+                    check(aar.getInputStream(jni).readBytes().sha256() ==
+                        "ec20c3b09a65164c61873f6c37b1bdb17df4a95d9cc63704b17ddb4af67e4a3b") {
+                        "FFmpeg JNI does not match the bundled bridge. See docs/BUILD.md."
+                    }
+                }
             }
-            commandLine(python, script, ndk, archive, decoderAar.singleFile, source, surroundLib.get().asFile)
         }
     }
     // Keep both binaries identical to the pair used in the ABI check, regardless
@@ -182,7 +216,7 @@ androidComponents.onVariants { variant ->
                         "Unexpected FFmpeg native library in $apk"
                     }
                     check(guarded != null && guarded.size > 0 &&
-                        zip.getInputStream(guarded).readBytes().contentEquals(surroundLib.get().asFile.readBytes())) {
+                        zip.getInputStream(guarded).readBytes().contentEquals(surroundLib.asFile.readBytes())) {
                         "Missing or stale libguarded_dts.so in $apk"
                     }
                 } else {

@@ -7,3 +7,6 @@ gradlew.bat text eol=crlf
 *.jpg binary
 *.jpeg binary
 *.mp4 binary
+*.so binary
+app/src/main/cpp/guarded_dts.c text eol=lf
+tools/build_surround.py text eol=lf

@@ -26,7 +26,7 @@ git clone --recurse-submodules --branch v1.6.1+1 https://github.com/jellyfin/jel
 
 ## V1.1 原生音频桥接
 
-[guarded_dts.c](app/src/main/cpp/guarded_dts.c) 与 [build_surround.py](tools/build_surround.py) 随本项目源码提供。默认构建使用上述 FFmpeg 固定提交的头文件，链接 Jellyfin AAR 内的 arm64 库，生成 `libguarded_dts.so`。使用的源码归档、工具版本、校验步骤及原解码对照构建见[构建说明](docs/BUILD.md#surround-build)。准备分发材料时保留对应版本的桥接源码、构建脚本、上游源码和构建参数。
+[guarded_dts.c](app/src/main/cpp/guarded_dts.c) 与 [build_surround.py](tools/build_surround.py) 随本项目源码提供。默认打包的 [libguarded_dts.so](app/src/surround/jniLibs/arm64-v8a/libguarded_dts.so) 是本项目的 GPLv3 桥接库，使用上述 FFmpeg 固定提交的头文件编译并动态链接 Jellyfin AAR 内的 arm64 库。可用 `-PfnBridgeRebuildSurround=true` 从对应源码重建。使用的源码归档、工具版本、校验步骤及原解码对照构建见[构建说明](docs/BUILD.md#surround-build)。准备分发材料时保留对应版本的桥接源码、构建脚本、上游源码和构建参数。
 
 ## 再分发
 

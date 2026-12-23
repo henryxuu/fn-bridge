@@ -4,15 +4,15 @@ V1.1 构建 46 以 [V1.0.2 稳定标签](https://github.com/henryxuu/fn-bridge/t
 
 ## 环境
 
-准备 JDK 21、Android SDK Platform 35、Android SDK Build-Tools 35.0.0 和 Platform Tools。将 JAVA_HOME 指向 JDK，ANDROID_HOME 指向 Android SDK，或在本地 local.properties 配置 sdk.dir。Windows 下使用 gradlew.bat。V1.1 的增强解码构建还需 Python 3.9 或更新版本，以及 Android SDK 中的 NDK r27c（27.2.12479018）。
+准备 JDK 21、Android SDK Platform 35、Android SDK Build-Tools 35.0.0 和 Platform Tools。将 JAVA_HOME 指向 JDK，ANDROID_HOME 指向 Android SDK，或在本地 local.properties 配置 sdk.dir。Windows 下使用 gradlew.bat。V1.1 默认启用增强解码，普通打包无需 Python、NDK 或 FFmpeg 源码包。
 
-项目使用 Gradle Wrapper 8.13、Android Gradle Plugin 8.13.2、Kotlin 2.1.20 和 PICO Spatial SDK BOM 6.3.4。首次构建需要访问 Gradle、Google Maven、Maven Central 和项目声明的 PICO 依赖仓库。V1.1 默认构建还需从 GitHub 获取指定版本的 FFmpeg 源码包，或按下文指定本地文件。运行目标为支持 Spatial 应用和 ARM64 的 PICO Space Pro。
+项目使用 Gradle Wrapper 8.13、Android Gradle Plugin 8.13.2、Kotlin 2.1.20 和 PICO Spatial SDK BOM 6.3.4。首次构建需要访问 Gradle、Google Maven、Maven Central 和项目声明的 PICO 依赖仓库。运行目标为支持 Spatial 应用和 ARM64 的 PICO Space Pro。
 
 <a id="development-11"></a>
 
-## 从本地候选源码构建 V1.1
+## 从主分支构建 V1.1
 
-本地构建 46 请核对 [app/build.gradle.kts](../app/build.gradle.kts) 中的 `versionName = "1.1"`、`versionCode = 46`。公开的 V1.1 标签仍指向构建 45。
+构建 46 请核对 [app/build.gradle.kts](../app/build.gradle.kts) 中的 `versionName = "1.1"`、`versionCode = 46`。公开的 V1.1 标签仍指向构建 45。
 
 ```sh
 ./fnbridge build --offline
@@ -85,17 +85,31 @@ adb -s SERIAL install -r app/build/outputs/apk/debug/app-debug.apk
 
 普通构建直接执行 `./fnbridge check`。构建环境与依赖缓存齐全后用 `./fnbridge check --offline`，只构建 APK 时用 `./fnbridge build --offline`。两种应用包沿用各自包名和签名流程。生成 Release 包不等于完成真机验收或发布。
 
-### 准备工具和依赖
+### 默认打包与云端构建
 
-- **编译器**　从 Android SDK 安装 NDK `27.2.12479018`。路径优先级为 `-PfnBridgeNdk=/path/to/ndk`、原本机参数 `-PpreviewNdk`、项目内 `.scratch/ndk`、Android SDK 的 `ndk/27.2.12479018`。Python 命令默认为 `python3`，可通过 `-PfnBridgePython=python` 或解释器绝对路径指定。
-- **FFmpeg 头文件**　首次联网构建自动获取[固定提交的源码包](https://codeload.github.com/FFmpeg/FFmpeg/tar.gz/b67a6631a27e63e1040ef8b484b20b657798b227)到项目内忽略目录 `.scratch/ffmpeg.tar.gz`。离线环境可预先准备该包，或用 `-PfnBridgeFfmpegArchive=/path/to/ffmpeg.tar.gz` 指定。使用显式路径或 `--offline` 时不自动下载。无需安装系统 FFmpeg。
+在仓库根目录执行 `./gradlew assembleRelease`，本机用 `./fnbridge gradle assembleRelease`。默认任务 `verifyBundledSurround` 核对[项目自有的 arm64 桥接库](../app/src/surround/jniLibs/arm64-v8a/libguarded_dts.so)、C 源码、重建脚本及解码 AAR 中 JNI 库的 SHA-256。任何一项不符都会停止构建。默认路径不注册下载头文件和编译桥接库的任务。Vibe Lab 可在构建时覆盖 versionCode，提交来源以 Git SHA 和 versionName 核对。
+
+### 可选的源码重建
+
+在已准备好下列工具的环境运行 `./fnbridge gradle -PfnBridgeRebuildSurround=true :app:buildSurround`。要直接打包本轮生成的桥接库，将任务换成 `:app:assembleRelease`。重建使用独立输出目录，保留仓库中的副本。
+
+- **编译器**　准备 Python 3.9 或更新版本，从 Android SDK 安装 NDK `27.2.12479018`。路径优先级为 `-PfnBridgeNdk=/path/to/ndk`、原本机参数 `-PpreviewNdk`、项目内 `.scratch/ndk`、Android SDK 的 `ndk/27.2.12479018`。Python 命令默认为 `python3`，可通过 `-PfnBridgePython=python` 或解释器绝对路径指定。
+- **FFmpeg 头文件**　首次联网重建自动获取[固定提交的源码包](https://codeload.github.com/FFmpeg/FFmpeg/tar.gz/b67a6631a27e63e1040ef8b484b20b657798b227)到项目内忽略目录 `.scratch/ffmpeg.tar.gz`。离线环境可预先准备该包，或用 `-PfnBridgeFfmpegArchive=/path/to/ffmpeg.tar.gz` 指定。使用显式路径或 `--offline` 时不自动下载。无需安装系统 FFmpeg。
 - **版本核对**　[原生构建脚本](../tools/build_surround.py)验证源码包与 Jellyfin AAR 中 `arm64-v8a/libffmpegJNI.so` 的 SHA-256。[桥接源码](../app/src/main/cpp/guarded_dts.c)校验头文件 ABI，使用对应的解码库链接生成 `libguarded_dts.so`。缺件、版本错误或摘要不符均停止增强构建。升级依赖时按[组件清单](../LICENSING.md)重新核对头文件、接口、帧结构和实际音轨行为。
+
+核对本次重建结果可在 macOS 执行以下命令。
+
+```sh
+cmp app/build/generated/surround/arm64-v8a/libguarded_dts.so app/src/surround/jniLibs/arm64-v8a/libguarded_dts.so
+```
+
+修改桥接源码、脚本或解码依赖后，先用重建模式验证新库及实际解码，再将验证过的库、对应源码、脚本和 Gradle 中匹配的摘要一起提交。不得单独改摘要来绕过检查。
 
 ### 两种构建的对照
 
 | 用途 | 命令 | 成品校验 |
 |---|---|---|
-| V1.1 默认 | `./fnbridge check --offline` | Debug 和 Release 中的桥接库必须与本轮编译产物逐字节一致，FFmpeg 库必须与已校验的 AAR 一致 |
+| V1.1 默认 | `./fnbridge check --offline` | Debug 和 Release 中的桥接库必须与仓库中经校验的桥接库逐字节一致，FFmpeg 库必须与已校验的 AAR 一致 |
 | 原解码对照 | `./fnbridge check --offline -PfnBridgeSurround=false` | 两个应用包都保留原 FFmpeg 库，不包含增强桥接库。用于复核 V1.0.2 的原有解码路径 |
 
 兼容原参数 `-PfnBridgeDtsPreview=true`，新参数 `fnBridgeSurround` 优先。历史构建 35～41 只有显式启用的 Debug 含试听库，当前构建默认对两个包启用。设置中的「关闭」只切换声音处理，可以保留完整解码开销。对照解码成本时要使用上表的原解码构建。两次构建使用相同输出路径，分别记录构建参数和 APK 校验值，完成对照后重建默认包。
