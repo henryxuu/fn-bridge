@@ -1,6 +1,6 @@
 # 构建与安装 FN Bridge
 
-V1.1 构建 46 以 [V1.0.2 稳定标签](https://github.com/henryxuu/fn-bridge/tree/V1.0.2)的构建 34 为基础。该版本默认给 Debug 与未签名 Release 打入相同的[受控解码库](#surround-build)。构建旧标签时以对应版本的说明为准。
+V1.1.1 构建 56 基于 [V1.1 构建 46](https://github.com/henryxuu/fn-bridge/commit/8b847efc497bbc70d23187f2d7fc64b087af5b72)，沿用原有构建方式。默认给 Debug 与未签名 Release 打入相同的[受控解码库](#surround-build)。构建旧标签时以对应版本的说明为准。
 
 ## 环境
 
@@ -10,9 +10,11 @@ V1.1 构建 46 以 [V1.0.2 稳定标签](https://github.com/henryxuu/fn-bridge/t
 
 <a id="development-11"></a>
 
-## 从主分支构建 V1.1
+## 构建 V1.1.1
 
-构建 46 请核对 [app/build.gradle.kts](../app/build.gradle.kts) 中的 `versionName = "1.1"`、`versionCode = 46`。公开的 V1.1 标签仍指向构建 45。
+使用 [V1.1.1 标签](https://github.com/henryxuu/fn-bridge/tree/V1.1.1) 的源码，核对 [app/build.gradle.kts](../app/build.gradle.kts) 中的 `versionName = "1.1.1"`、`versionCode = 56`。正式应用名称为「FN Bridge」，包名为 `com.yingqiao.bridge`。旧 V1.1 标签仍指向构建 45。
+
+首次构建执行 `./fnbridge build`，依赖缓存齐全后可离线构建。
 
 ```sh
 ./fnbridge build --offline

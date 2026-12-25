@@ -3,26 +3,55 @@ package com.yingqiao.bridge.ui.player
 import com.yingqiao.bridge.domain.model.CinemaLayout
 import kotlin.math.*
 
+private const val DEGREE = (PI / 180).toFloat()
+
 /** Stage coordinates. Only this visit owns the eye position and heading. */
 internal data class CinemaPose(
     val x: Float, val y: Float, val z: Float, val yaw: Float, val pitch: Float = 0f,
+    // Only the dock has an additional turn about the auditorium's local up axis.
+    private val localYaw: Float = 0f,
 ) {
     val level get() = copy(pitch = 0f)
+
+    fun forViewing(): CinemaPose = if (abs(pitch) <= 15f * DEGREE) level else this
+
+    fun turnLocal(angle: Float): CinemaPose =
+        if (pitch == 0f) copy(yaw = yaw + angle) else copy(localYaw = angle)
+
+    fun angleTo(other: CinemaPose): Float = acos(forwardDot(other).coerceIn(-1f, 1f))
+
+    // Elevation above the tilted cinema's horizon, even when looking at a side panel.
+    fun elevationOf(other: CinemaPose): Float {
+        val up = copy(pitch = pitch + 90f * DEGREE, localYaw = 0f)
+        return asin(up.forwardDot(other).coerceIn(-1f, 1f))
+    }
+
+    // First express the other ray in this frame's horizontal basis, then undo the tilt.
+    private fun forwardDot(other: CinemaPose): Float {
+        val delta = other.yaw - yaw
+        val side = sin(other.localYaw)
+        val flat = cos(other.pitch) * cos(other.localYaw)
+        val left = sin(delta) * flat + cos(delta) * side
+        val front = cos(delta) * flat - sin(delta) * side
+        val up = sin(other.pitch) * cos(other.localYaw)
+        return cos(localYaw) * (cos(pitch) * front + sin(pitch) * up) + sin(localYaw) * left
+    }
 
     fun near(other: CinemaPose): Boolean {
         val dx = x - other.x
         val dy = y - other.y
         val dz = z - other.z
-        return dx*dx + dy*dy + dz*dz < .04f*.04f && cos(yaw - other.yaw) >= .99905f
+        return dx*dx + dy*dy + dz*dz < .04f*.04f &&
+            cos(yaw - other.yaw) >= .99905f && forwardDot(other) >= .99905f
     }
 
-    /** No roll. Local -Z is forward. Yaw about world up, then local pitch. */
+    /** Local -Z is forward. Yaw × pitch × dock turn. No HMD roll. */
     fun orientation(): FloatArray {
-        val sy = sin(yaw * .5f)
-        val cy = cos(yaw * .5f)
+        val sum = (yaw + localYaw) * .5f
+        val diff = (yaw - localYaw) * .5f
         val sp = sin(pitch * .5f)
         val cp = cos(pitch * .5f)
-        return floatArrayOf(cy * sp, sy * cp, -sy * sp, cy * cp)
+        return floatArrayOf(cos(diff) * sp, sin(sum) * cp, -sin(diff) * sp, cos(sum) * cp)
     }
 
     companion object {
@@ -39,10 +68,16 @@ internal data class CinemaPose(
             val fy = k * (qw*qx - qy*qz)
             val fz = k * (qx*qx + qy*qy) - 1f
             val horizontal = hypot(fx, fz)
-            // Close to vertical, projecting forward becomes ill-conditioned.
-            val heading = if (horizontal > .16f) atan2(-fx, -fz)
-                else lastYaw ?: atan2(k * (qw*qy - qx*qz), 1f - k * (qy*qy + qz*qz))
-            return CinemaPose(x, y, z, heading, atan2(fy, horizontal))
+            // Crossing the zenith reverses projected forward. Keep a signed pitch
+            // beyond 90° rather than flipping the entire auditorium by 180°.
+            val pastPole = abs(fy) > .7071f && 1f - k * (qx*qx + qz*qz) < 0f
+            val heading = when {
+                // At a pole the headset's right axis still has a reliable horizontal projection.
+                horizontal < .03f -> lastYaw ?: atan2(k * (qw*qy - qx*qz), 1f - k * (qy*qy + qz*qz))
+                pastPole -> atan2(fx, fz)
+                else -> atan2(-fx, -fz)
+            }
+            return CinemaPose(x, y, z, heading, atan2(fy, if (pastPole) -horizontal else horizontal))
         }
     }
 }
@@ -53,7 +88,6 @@ internal object CinemaDock {
     // Keep the entire transport row in the Stage texture's visible area.
     const val HEIGHT_DP = 704
     const val CAPTION_WIDTH_DP = 1080
-    private const val DEGREE = (PI / 180).toFloat()
     private const val AZIMUTH = 27.5f * DEGREE
     private const val MAX_EDGE = 36f * DEGREE
 
@@ -76,7 +110,10 @@ internal object CinemaDock {
     }
 
     fun place(eye: CinemaPose, left: Boolean): CinemaPose =
-        eye.level.copy(yaw = eye.yaw + if (left) AZIMUTH else -AZIMUTH)
+        eye.turnLocal(if (left) AZIMUTH else -AZIMUTH)
+
+    fun isLeft(eye: CinemaPose, current: CinemaPose): Boolean =
+        current.angleTo(place(eye, true)) < current.angleTo(place(eye, false))
 
     // Evaluate the actual centre of the control, including the chosen side. Looking
     // straight at the film or turning towards the control are both normal operation.
@@ -84,11 +121,11 @@ internal object CinemaDock {
         hypot(head.x - fixed.x, head.z - fixed.z) > .50f || abs(head.y - fixed.y) > .4f
 
     fun outOfReach(head: CinemaPose, fixed: CinemaPose): Boolean =
-        cos(head.yaw - fixed.yaw) < .74f || abs(head.pitch - fixed.pitch) > .52f || moved(head, fixed)
+        moved(head, fixed) || head.angleTo(fixed) > acos(.74f) || abs(fixed.elevationOf(head)) > .52f
 
     fun summon(eye: CinemaPose, head: CinemaPose, left: Boolean): CinemaPose {
         // A change of seat in the real room must not put the remote over the movie.
-        val origin = if (moved(head, eye)) head.copy(yaw = eye.yaw) else eye
+        val origin = if (moved(head, eye)) eye.copy(x = head.x, y = head.y, z = head.z) else eye
         val normal = place(origin, left)
         if (!outOfReach(head, normal)) return normal
         // A deliberate tap while looking off to the other side can recover the
@@ -96,11 +133,4 @@ internal object CinemaDock {
         val other = place(origin, !left)
         return if (!outOfReach(head, other)) other else head
     }
-}
-
-/** Lives only inside one Stage. Do not serialize tracking coordinates or retain scene entities. */
-internal class CinemaVisit {
-    var eye: CinemaPose? = null
-    var left = false
-    var centeredRequest: Int? = null
 }

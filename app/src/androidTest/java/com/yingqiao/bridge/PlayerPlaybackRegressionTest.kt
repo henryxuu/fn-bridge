@@ -488,6 +488,73 @@ class PlayerPlaybackRegressionTest {
         awaitSavedPosition()
     }
 
+    @Test fun cinemaRecenterSurvivesNextEpisodeAndSourceRebuildUntilWindowReturn() {
+        startStream()
+        val mount = enterCinema()
+        val firstGeneration = state.backendGeneration
+        val expectedRequest = state.recenterRequest + 1
+        main {
+            controller.configureCinema(state.cinema.copy(elevation = 3))
+            controller.recenterCinema()
+        }
+        // Exercise the Stage owner's state, including the gap without a plan.
+        // Head tracking and the resulting spatial transforms require a real Stage.
+        fun assertSameVisit() {
+            assertTrue(controller.hasStageSurface(mount))
+            assertTrue(state.cinemaMode)
+            assertEquals(expectedRequest, state.recenterRequest)
+            assertEquals(3, state.cinema.elevation)
+        }
+        assertSameVisit()
+        assertEquals(firstGeneration, state.backendGeneration)
+        seekAndWait()
+        main {
+            controller.nextEpisode()
+            assertSameVisit()
+        }
+        awaitSecondEpisode()
+        assertTrue("new episode starts independently", position in 0L..2_000L)
+        awaitSavedPosition()
+        bind()
+        assertSameVisit()
+        val secondGeneration = state.backendGeneration
+        assertTrue(secondGeneration > firstGeneration)
+
+        main { controller.seekTo(37_000) }
+        await("second episode seek") { position in 37_200L..39_000L }
+        main {
+            controller.pause()
+            controller.setSubtitlesEnabled(false)
+            controller.selectSource(1)
+            assertSameVisit()
+        }
+        await("second episode on alternate source") {
+            state.plan?.itemGuid == "ep2" && state.plan?.sourceIndex == 1 && state.phase == PlayerPhase.PAUSED
+        }
+        val cinema = bind()
+        assertSameVisit()
+        assertTrue(state.backendGeneration > secondGeneration)
+        assertEquals(VideoFormat.SBS_3D, state.effectiveFormat())
+        assertTrue(state.subtitlesDisabled)
+        val paused = position
+        assertTrue(paused in 37_000L..39_000L)
+        val engine = checkNotNull(controller.stereoEngine)
+        main {
+            controller.setCinemaMode(false)
+            controller.detachStage()
+            controller.attachWindow()
+            stage.onEvent(PlayerStageEvent.Detached, mount)
+            engine.unbindOutputSurface(cinema.surface)
+        }
+        bind()
+        assertFalse(controller.hasStageSurface())
+        assertFalse(state.shouldUseStage)
+        assertEquals(0, state.cinema.elevation)
+        assertSame(engine, controller.stereoEngine)
+        assertEquals(paused, position)
+        assertStaysPaused()
+    }
+
     @Test fun selectingAnotherEpisodeWhilePausedStartsAtItsOwnPosition() {
         startStream()
         seekAndWait()

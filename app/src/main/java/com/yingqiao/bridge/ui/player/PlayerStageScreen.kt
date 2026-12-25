@@ -39,6 +39,7 @@ import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.currentStateAsState
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.pico.spatial.core.ecs.AccessibilityComponent
@@ -71,6 +72,7 @@ import com.pico.spatial.ui.foundation.gesture.detectSpatialPointerEvent
 import com.pico.spatial.ui.foundation.gesture.detectSpatialTapGesture
 import com.pico.spatial.ui.platform.LengthUnit
 import com.pico.spatial.ui.platform.LocalPhysicalLengthConverter
+import com.pico.spatial.ui.platform.LocalSpatialContainerRecenterManager
 import com.pico.spatial.ui.platform.containers.LocalSpatialNavigator
 import com.yingqiao.bridge.domain.model.StereoMode
 import com.yingqiao.bridge.domain.model.VrHudPosition
@@ -164,7 +166,10 @@ fun PlayerStageScreen() {
     // AppRoot owns navigation for both cinema and VR, including restoring the window.
     val closeStage = { model.onEvent(PlayerStageEvent.Close, mount) }
 
-    val visit = remember(state.cinemaMode) { CinemaVisit() }
+    // A window handoff may recompose this Stage once before the navigator closes it.
+    if (state.plan != null && !state.shouldUseStage) return
+    val visit = remember(state.cinemaMode) { CinemaVisit(state.recenterRequest) }
+    if (state.cinemaMode) CinemaCalibration(visit, controller, state.recenterRequest)
     val hasBackend = controller.stereoEngine != null || controller.player != null
     if (state.plan != null && hasBackend && state.error == null) {
         // Switching a dome to a flat movie changes the reference frame, not the playback session.
@@ -176,6 +181,43 @@ fun PlayerStageScreen() {
             if (state.canRetryOnline) controller::retryOnline else null,
             visit.eye,
         )
+    }
+}
+
+/** Keep requests and stable capture alive through loading, errors and player replacement. */
+@Composable
+private fun CinemaCalibration(visit: CinemaVisit, controller: PlayerController, appRequest: Int) {
+    val manager = LocalSpatialContainerRecenterManager.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val state by lifecycle.currentStateAsState()
+    val resumed = state.isAtLeast(Lifecycle.State.RESUMED)
+    val context = LocalContext.current
+    val request = visit.request(appRequest)
+    DisposableEffect(manager, visit) {
+        val unsubscribe = visit.subscribe(manager)
+        onDispose { unsubscribe() }
+    }
+    DisposableEffect(visit, resumed) {
+        if (resumed) visit.tracking.start()
+        onDispose { visit.tracking.stop() }
+    }
+    LaunchedEffect(visit, resumed, request) {
+        if (!resumed || !visit.needsPlacement(request)) return@LaunchedEffect
+        val settle = visit.settleMs(request)
+        val sample = visit.tracking.capture(settle)
+        // An incoming callback can precede the recomposition that cancels this effect.
+        val current = controller.state.value
+        if (!current.cinemaMode || request != visit.request(current.recenterRequest) ||
+            !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return@LaunchedEffect
+        val pose = visit.finish(request, sample)
+        if (pose != null) {
+            Log.i("FnCinema", "centered horizontal=${pose.pitch == 0f} roll=0 settleMs=$settle")
+        } else if (visit.eye == null) {
+            android.widget.Toast.makeText(context, "影院定位暂不可用，请保持头部稳定后重新进入", android.widget.Toast.LENGTH_SHORT).show()
+            controller.setCinemaMode(false)
+        } else {
+            Log.w("FnCinema", "No settled pose; previous placement retained")
+        }
     }
 }
 
@@ -484,32 +526,28 @@ private fun PlayerScene(state: PlayerUiState, controller: PlayerController, onCl
 
     val ready = cinema?.mounted == true
     val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(ready, lifecycleOwner) {
-        if (cinema == null || !ready) return@DisposableEffect onDispose {}
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_RESUME -> cinema.rig.start()
-                Lifecycle.Event.ON_PAUSE -> cinema.rig.stop()
-                else -> Unit
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-            cinema.rig.stop()
+    val lifecycleState by lifecycleOwner.lifecycle.currentStateAsState()
+    val active = ready && lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
+    val centerRequest = visit.request(state.recenterRequest)
+    val placement = visit.placement
+    LaunchedEffect(ready, placement) {
+        if (ready && placement != null) {
+            cinema.rig.position(placement.pose)
+            hudInteraction++
         }
     }
-    LaunchedEffect(ready, state.recenterRequest) {
-        if (!ready) return@LaunchedEffect
-        cinema.rig.start()
-        if (cinema.rig.center(state.recenterRequest)) {
-            // Recenter the room only. Restoring defaults is a separate, deliberate action.
-            hudInteraction++
-        } else if (!cinema.rig.hasPlacement) {
-            android.widget.Toast.makeText(context, "影院定位暂不可用，请保持头部稳定后重新进入", android.widget.Toast.LENGTH_SHORT).show()
-            latestController.setCinemaMode(false)
-        } else {
+    LaunchedEffect(visit.failed) {
+        if (cinema != null && visit.failed != null) {
             cinema.notice = "暂时无法回正，请保持头部稳定后重试"
+            visit.failed = null
+        }
+    }
+    // A parked controller can hover over the bar even when its owner looks at the ceiling.
+    val allowHint = active && !state.locked && !hudPressed &&
+        (state.panel == PlayerPanel.CONTROLS || state.panel == PlayerPanel.CINEMA)
+    LaunchedEffect(allowHint, centerRequest, state.cinema.elevation, placement) {
+        if (allowHint && placement != null && !visit.needsPlacement(centerRequest)) {
+            cinema?.rig?.suggestRecenter(centerRequest, state.cinema.elevation, CinemaHintHistory(context))
         }
     }
     LaunchedEffect(cinema?.notice) {

@@ -31,6 +31,15 @@ internal fun StageLoading(
     val entity = remember { Entity() }
     val size = panelSize(640.dp, 300.dp)
     val loadingStatus = error ?: "正在准备"
+    // Keep the retry and exit buttons reachable after a system recenter during a slow load.
+    fun place() {
+        val eye = cinemaEye ?: CinemaPose(0f, VrHudPosition.EYE_HEIGHT, 0f, 0f)
+        val q = eye.orientation()
+        entity.components[TransformComponent::class.java]?.apply {
+            setPosition(Vector3(eye.x, eye.y, eye.z))
+            setQuaternion(Quat(q[0], q[1], q[2], q[3]))
+        }
+    }
     DisposableEffect(Unit) {
         onDispose { entity.destroy() }
     }
@@ -46,14 +55,8 @@ internal fun StageLoading(
             val loadingPanel = attachments.entity("stage-loading")
             if (loadingPanel != null) {
                 loadingPanel.components[TransformComponent::class.java]?.setPosition(Vector3(0f, 0f, -1.2f))
-                // The Stage origin is on the floor. Retain the last seated view
-                // even after the video scene is disposed on a playback failure.
-                val eye = cinemaEye ?: CinemaPose(0f, VrHudPosition.EYE_HEIGHT, 0f, 0f)
-                val q = eye.level.orientation()
-                entity.components.set(TransformComponent().apply {
-                    setPosition(Vector3(eye.x, eye.y, eye.z))
-                    setQuaternion(Quat(q[0], q[1], q[2], q[3]))
-                })
+                entity.components.set(TransformComponent())
+                place()
                 entity.addChild(loadingPanel)
                 content.addEntity(entity)
                 loadingPanel.components.set(
@@ -66,6 +69,7 @@ internal fun StageLoading(
             }
         },
         update = { _, attachments ->
+            place()
             val loadingPanel = attachments.entity("stage-loading")
             loadingPanel?.components?.get(AccessibilityComponent::class.java)?.let {
                 if (it.value != loadingStatus) it.value = loadingStatus

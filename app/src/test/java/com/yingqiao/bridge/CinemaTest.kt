@@ -202,7 +202,7 @@ class CinemaTest {
         }
     }
 
-    @Test fun headPitchAndRollDoNotTiltTheScreenOrAlterSeatedHeight() {
+    @Test fun initialLevelPlacementIgnoresHeadPitchAndRollAndPreservesEyeHeight() {
         val deg = (Math.PI / 180).toFloat()
         for (degrees in listOf(-170, -90, -20, 0, 21, 90, 175)) {
             for (tilt in listOf(-45, -15, 0, 18, 60)) for (roll in listOf(-25, 0, 30)) {
@@ -226,8 +226,9 @@ class CinemaTest {
         assertNull(CinemaPose.fromHead(0f,1f,0f,0f,0f,0f,0f,null))
         val pose = CinemaPose.fromHead(0f,1f,0f,.707106f,0f,0f,.707106f,1.4f)!!
         assertEquals(1.4f, pose.level.yaw, .001f)
-        assertTrue(pose.level.near(pose.copy(yaw=1.41f)))
-        assertFalse(pose.level.near(pose.copy(yaw=1.9f)))
+        assertTrue(pose.level.near(pose.level.copy(yaw=1.41f)))
+        assertFalse(pose.level.near(pose.level.copy(yaw=1.9f)))
+        assertFalse(pose.level.near(pose))
     }
 
     @Test fun fixedRemoteLeavesTheMiddleFreeAndNeverFlipsAcrossYawWrap() {
